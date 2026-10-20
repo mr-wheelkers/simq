@@ -1,0 +1,14 @@
+{
+  "name": "simq",
+  "description": "simq: a queued iOS simulator test harness for Claude Code sessions.",
+  "owner": {
+    "name": "Sviatoslav Kolesnyk"
+  },
+  "plugins": [
+    {
+      "name": "simq",
+      "source": "./",
+      "description": "Queue iOS simulator tests through an always-on harness (broker + simulator workers)."
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+#!/bin/bash
+# Fake xcrun: only `xcresulttool get test-results summary --path P` and `xcresulttool version`.
+if [ "$1" = xcresulttool ] && [ "$2" = version ]; then echo "xcresulttool version fake"; exit 0; fi
+if [ "$1" = xcresulttool ]; then
+  while [ $# -gt 0 ]; do [ "$1" = --path ] && { cat "$2/summary.json"; exit $?; }; shift; done
+fi
+echo "fake xcrun: unsupported $*" >&2; exit 64

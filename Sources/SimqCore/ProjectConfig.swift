@@ -1,0 +1,205 @@
+import Foundation
+
+/// The small TOML subset `.simq.toml` uses: `key = "string" | 'string' | 123 | true | ["a", "b"]`, `#` comments,
+/// and an optional `[section]` whose keys become `section.key`.
+public enum MiniTOML {
+    public enum Value: Equatable, Sendable {
+        case string(String), int(Int), bool(Bool), array([String])
+        public var string: String? { if case .string(let s) = self { return s }; return nil }
+        public var int: Int? { if case .int(let i) = self { return i }; return nil }
+        public var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
+        public var array: [String]? {
+            if case .array(let a) = self { return a }
+            if case .string(let s) = self { return [s] }
+            return nil
+        }
+    }
+
+    public struct ParseError: Error, CustomStringConvertible {
+        public var line: Int, message: String
+        public var description: String { "line \(line): \(message)" }
+    }
+
+    public static func parse(_ text: String) throws -> [String: Value] {
+        var out: [String: Value] = [:]
+        var section = ""
+        for (i, raw) in text.components(separatedBy: .newlines).enumerated() {
+            let line = stripComment(raw).trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            if line.hasPrefix("[") && line.hasSuffix("]") {
+                section = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            guard let eq = line.firstIndex(of: "=") else { throw ParseError(line: i + 1, message: "expected key = value") }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+            let valueText = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { throw ParseError(line: i + 1, message: "empty key") }
+            out[section.isEmpty ? key : "\(section).\(key)"] = try value(valueText, line: i + 1)
+        }
+        return out
+    }
+
+    private static func stripComment(_ line: String) -> String {
+        var inString: Character? = nil
+        for (idx, ch) in zip(line.indices, line) {
+            if let q = inString { if ch == q { inString = nil } }
+            else if ch == "\"" || ch == "'" { inString = ch }
+            else if ch == "#" { return String(line[..<idx]) }
+        }
+        return line
+    }
+
+    private static func value(_ text: String, line: Int) throws -> Value {
+        if text == "true" { return .bool(true) }
+        if text == "false" { return .bool(false) }
+        if let i = Int(text) { return .int(i) }
+        if let s = quoted(text) { return .string(s) }
+        if text.hasPrefix("[") && text.hasSuffix("]") {
+            let inner = text.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+            if inner.isEmpty { return .array([]) }
+            var items: [String] = []
+            var current = ""
+            var quote: Character? = nil
+            for ch in inner {
+                if let q = quote {
+                    current.append(ch)
+                    if ch == q { quote = nil }
+                } else if ch == "\"" || ch == "'" {
+                    quote = ch; current.append(ch)
+                } else if ch == "," {
+                    items.append(current); current = ""
+                } else {
+                    current.append(ch)
+                }
+            }
+            if !current.trimmingCharacters(in: .whitespaces).isEmpty { items.append(current) }
+            return .array(try items.map {
+                let t = $0.trimmingCharacters(in: .whitespaces)
+                guard let s = quoted(t) else { throw ParseError(line: line, message: "array items must be strings: \(t)") }
+                return s
+            })
+        }
+        throw ParseError(line: line, message: "cannot read value \(text)")
+    }
+
+    private static func quoted(_ t: String) -> String? {
+        guard t.count >= 2, let f = t.first, f == "\"" || f == "'", t.last == f else { return nil }
+        let inner = String(t.dropFirst().dropLast())
+        return f == "\"" ? inner.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\") : inner
+    }
+}
+
+/// Per-project settings from `.simq.toml` (all optional):
+///
+///     workdir = "ios"                 # where xcodebuild runs, relative to this file
+///     project = "App.xcodeproj"       # or: workspace = "App.xcworkspace"
+///     scheme = "App"
+///     test_plan = "Fast"
+///     generate = "xcodegen"           # run before building when the source changed
+///     build_args = ["-skipPackagePluginValidation"]
+///     skip = ["AppUITests/SlowTests"] # skipped unless --only is given
+///     fingerprint = ["ios"]           # what counts as "the source changed" (default: workdir)
+///     device = "iPhone 17"
+///     runtime = "26.5"
+///     timeout = 1800                  # test run wall clock, seconds
+///     build_timeout = 3600
+///     test_timeout = 600              # per test, handed to XCTest
+///     snapshot = true                 # build sha + patch in simq's own checkout (warm across worktrees)
+public struct ProjectConfig: Sendable, Equatable {
+    public var configFile: String?
+    public var baseDir: String
+    public var workdir: String
+    public var project: String?
+    public var workspace: String?
+    public var scheme: String?
+    public var testPlan: String?
+    public var configuration: String?
+    public var generate: String?
+    public var buildArgs: [String] = []
+    public var skip: [String] = []
+    public var fingerprintPaths: [String] = []
+    public var device: String?
+    public var runtime: String?
+    public var timeout: Int?
+    public var buildTimeout: Int?
+    public var testTimeout: Int?
+    public var snapshot = false
+
+    public static let fileName = ".simq.toml"
+
+    /// Looks for `.simq.toml` from `dir` up to the git root (or `dir` itself outside git), then fills in what is
+    /// missing by looking for a single workspace or project in the working directory.
+    public static func load(from dir: String) throws -> ProjectConfig {
+        let start = URL(fileURLWithPath: dir).standardizedFileURL
+        // Up to the git root; outside git, up to the home directory (never past it).
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let stop = Fingerprint.gitRoot(of: start.path).map { URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path }
+        var cursor = start
+        var found: URL?
+        for _ in 0..<12 {
+            let candidate = cursor.appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: candidate.path) { found = candidate; break }
+            let here = cursor.resolvingSymlinksInPath().path
+            if here == stop || cursor.path == home || cursor.path == "/" { break }
+            cursor = cursor.deletingLastPathComponent()
+        }
+        var cfg = ProjectConfig(configFile: found?.path, baseDir: (found?.deletingLastPathComponent() ?? start).path,
+                                workdir: (found?.deletingLastPathComponent() ?? start).path)
+        if let found {
+            let values = try MiniTOML.parse(try String(contentsOf: found, encoding: .utf8))
+            try cfg.apply(values)
+        }
+        cfg.autodetect()
+        return cfg
+    }
+
+    mutating func apply(_ v: [String: MiniTOML.Value]) throws {
+        let known: Set<String> = ["workdir", "project", "workspace", "scheme", "test_plan", "configuration", "generate",
+                                  "build_args", "skip", "fingerprint", "device", "runtime", "timeout", "build_timeout",
+                                  "test_timeout", "snapshot"]
+        if let unknown = v.keys.first(where: { !known.contains($0) }) {
+            throw MiniTOML.ParseError(line: 0, message: "unknown key \(unknown) in \(configFile ?? ProjectConfig.fileName)")
+        }
+        if let w = v["workdir"]?.string { workdir = URL(fileURLWithPath: w, relativeTo: URL(fileURLWithPath: baseDir + "/")).standardizedFileURL.path }
+        project = v["project"]?.string ?? project
+        workspace = v["workspace"]?.string ?? workspace
+        scheme = v["scheme"]?.string ?? scheme
+        testPlan = v["test_plan"]?.string ?? testPlan
+        configuration = v["configuration"]?.string ?? configuration
+        generate = v["generate"]?.string ?? generate
+        buildArgs = v["build_args"]?.array ?? buildArgs
+        skip = v["skip"]?.array ?? skip
+        fingerprintPaths = (v["fingerprint"]?.array ?? []).map {
+            URL(fileURLWithPath: $0, relativeTo: URL(fileURLWithPath: baseDir + "/")).standardizedFileURL.path
+        }
+        device = v["device"]?.string ?? device
+        runtime = v["runtime"]?.string ?? runtime
+        timeout = v["timeout"]?.int ?? timeout
+        buildTimeout = v["build_timeout"]?.int ?? buildTimeout
+        testTimeout = v["test_timeout"]?.int ?? testTimeout
+        snapshot = v["snapshot"]?.bool ?? snapshot
+    }
+
+    mutating func autodetect() {
+        guard project == nil && workspace == nil else {
+            if scheme == nil { scheme = ((workspace ?? project)! as NSString).lastPathComponent.components(separatedBy: ".").first }
+            return
+        }
+        let entries = ((try? FileManager.default.contentsOfDirectory(atPath: workdir)) ?? []).sorted()
+        let workspaces = entries.filter { $0.hasSuffix(".xcworkspace") }
+        let projects = entries.filter { $0.hasSuffix(".xcodeproj") }
+        if workspaces.count == 1 { workspace = workspaces[0] }
+        else if projects.count == 1 { project = projects[0] }
+        if scheme == nil, let c = workspace ?? project { scheme = (c as NSString).deletingPathExtension }
+    }
+
+    public func buildSpec() throws -> BuildSpec {
+        guard let scheme else {
+            throw MiniTOML.ParseError(line: 0, message: "no scheme: pass --scheme or set scheme in \(ProjectConfig.fileName) (no single project/workspace in \(workdir))")
+        }
+        // A project that `generate` creates may not exist yet; xcodebuild picks it up then.
+        return BuildSpec(workdir: workdir, project: project, workspace: workspace, scheme: scheme, testPlan: testPlan,
+                         configuration: configuration, generate: generate, buildArgs: buildArgs,
+                         fingerprintPaths: fingerprintPaths)
+    }
+}

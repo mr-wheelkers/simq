@@ -1,0 +1,5 @@
+.spike/
+.build/
+.swiftpm/
+Fixtures/*/build/
+Fixtures/*/*.xcodeproj

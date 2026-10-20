@@ -1,0 +1,39 @@
+name: FaultApp
+options:
+  bundleIdPrefix: dev.simq.fixture
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    GENERATE_INFOPLIST_FILE: "YES"
+targets:
+  FaultApp:
+    type: application
+    platform: iOS
+    sources: [FaultApp]
+    settings:
+      base:
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+  FaultAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [FaultAppTests]
+    dependencies: [{target: FaultApp}]
+  FaultAppHangTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [FaultAppHangTests]
+    dependencies: [{target: FaultApp}]
+  FaultAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [FaultAppUITests]
+    dependencies: [{target: FaultApp}]
+schemes:
+  FaultApp:
+    build:
+      targets: {FaultApp: all}
+    test:
+      targets: [FaultAppTests, FaultAppHangTests, FaultAppUITests]

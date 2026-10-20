@@ -1,0 +1,7 @@
+# simq settings for the fault fixture.
+project = "FaultApp.xcodeproj"
+scheme = "FaultApp"
+generate = "xcodegen --quiet"
+# The hanging test only runs when asked for: simq submit --only FaultAppHangTests
+skip = ["FaultAppHangTests"]
+test_timeout = 60
