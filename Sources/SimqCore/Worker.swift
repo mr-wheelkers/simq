@@ -170,30 +170,60 @@ public final class JobExecutor {
         var drift = false
         var builtFingerprint: String?
         let lockStart = Date()
-        // Build under the exclusive project lock, then hold it shared while testing so nobody rebuilds the products
-        // under the running tests. flock cannot downgrade atomically, so re-check the stamp after the downgrade.
-        for _ in 0..<3 {
+        // Snapshot jobs are keyed by the submitter's fingerprint of exactly the sha + patch they carry, so "is the
+        // build current?" never needs the shared checkout. In place, the tree on disk is what counts.
+        let fpPaths = req.build.fingerprintPaths.isEmpty ? nil : req.build.fingerprintPaths
+        func currentFingerprint() -> String {
+            snapshotRoot != nil ? req.source.fingerprint : Fingerprint.compute(dir: req.build.workdir, paths: fpPaths).fingerprint
+        }
+        // The tests run from an APFS clone of the products (instant, no extra disk until DerivedData changes),
+        // so the project lock is held only to check, build and clone: shards really run side by side, and a
+        // rebuild for another tree does not wait out a long test run.
+        let products = dd.appendingPathComponent("Build/Products")
+        let clone = art.appendingPathComponent("Products")
+        defer { try? FileManager.default.removeItem(at: clone) }
+        func cloneProducts(_ run: URL) -> URL? {
+            try? FileManager.default.removeItem(at: clone)
+            guard CommandRunner().run("/bin/cp", ["-cR", products.path, clone.path], timeout: 600).status == 0 else { return nil }
+            return clone.appendingPathComponent(run.lastPathComponent)
+        }
+        func currentRun(_ key: String) -> URL? {
+            guard let stamp = readStamp(stampURL), stamp.key == key, FileManager.default.fileExists(atPath: stamp.xctestrun) else { return nil }
+            return URL(fileURLWithPath: stamp.xctestrun)
+        }
+
+        onPhase("waiting for build lock")
+        let fp0 = currentFingerprint()
+        let key0 = stampKey(req, fingerprint: fp0, runtime: runtime)
+        do { try projectLock.lock(shared: true) } catch { return result(.error, "build lock: \(error)") }
+        if let run = currentRun(key0) {
+            buildSkipped = true
+            builtFingerprint = fp0
+            drift = snapshotRoot == nil && fp0 != req.source.fingerprint
+            xctestrun = cloneProducts(run)
+        }
+        projectLock.unlock()
+        timings.lockWait = Date().timeIntervalSince(lockStart)
+
+        if xctestrun == nil && !buildSkipped {
             onPhase("waiting for build lock")
             do { try projectLock.lock(shared: false) } catch { return result(.error, "build lock: \(error)") }
-            timings.lockWait = (timings.lockWait ?? 0) + Date().timeIntervalSince(lockStart)
+            timings.lockWait = Date().timeIntervalSince(lockStart)
             if runner.isCancelled { return result(.cancelled, "cancelled") }
-            if let snapshotRoot {
-                onPhase("preparing snapshot")
-                if let problem = prepareSnapshot(req.source, at: snapshotRoot, log: buildLog) {
-                    return result(.error, "snapshot: \(problem)") { $0.buildErrors = [tail(buildLog, lines: 15)] }
-                }
-            }
-
-            let fpPaths = req.build.fingerprintPaths.isEmpty ? nil : req.build.fingerprintPaths
-            let fp = Fingerprint.compute(dir: req.build.workdir, paths: fpPaths).fingerprint
-            drift = snapshotRoot == nil && fp != req.source.fingerprint
-            builtFingerprint = fp
-            let key = stampKey(req, fingerprint: fp, runtime: runtime)
-            if let stamp = readStamp(stampURL), stamp.key == key, FileManager.default.fileExists(atPath: stamp.xctestrun) {
-                buildSkipped = true
-                xctestrun = URL(fileURLWithPath: stamp.xctestrun)
+            var fp = currentFingerprint()
+            var key = stampKey(req, fingerprint: fp, runtime: runtime)
+            if currentRun(key) != nil {
+                buildSkipped = true  // another worker built it while we waited
             } else {
-                buildSkipped = false
+                if let snapshotRoot {
+                    onPhase("preparing snapshot")
+                    if let problem = prepareSnapshot(req.source, at: snapshotRoot, log: buildLog) {
+                        return result(.error, "snapshot: \(problem)") { $0.buildErrors = [tail(buildLog, lines: 15)] }
+                    }
+                } else {
+                    fp = currentFingerprint()
+                    key = stampKey(req, fingerprint: fp, runtime: runtime)
+                }
                 try? FileManager.default.removeItem(at: stampURL)
                 let globalLock = FileLock(paths.globalBuildLock)
                 if config.maxConcurrentBuilds <= 1 {
@@ -213,7 +243,6 @@ public final class JobExecutor {
                     }
                 }
                 onPhase("building")
-                let products = dd.appendingPathComponent("Build/Products")
                 for old in (try? FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil)) ?? []
                 where old.pathExtension == "xctestrun" { try? FileManager.default.removeItem(at: old) }
                 let args = ["build-for-testing"] + containerArgs(req.build) +
@@ -224,22 +253,23 @@ public final class JobExecutor {
                 if b.cancelled { return result(.cancelled, "cancelled during build") }
                 if b.timedOut { return result(.timeout, "build timed out after \(formatDuration(Double(req.buildTimeout)))") }
                 let logText = (try? String(contentsOf: buildLog, encoding: .utf8)) ?? ""
+                let built = snapshotRoot == nil && fp != req.source.fingerprint
                 guard b.status == 0, let run = newestXCTestRun(in: products, testPlan: req.build.testPlan) else {
                     let errs = buildErrors(fromLog: logText)
                     return result(.buildFailed, "build failed (exit \(b.status))") {
                         $0.buildErrors = errs.isEmpty ? [tail(buildLog, lines: 15)] : errs
-                        $0.sourceDrift = drift
+                        $0.sourceDrift = built
                     }
                 }
-                xctestrun = run
                 let stamp = BuildStamp(key: key, fingerprint: fp, xctestrun: run.path, builtAt: Date())
                 try? atomicWrite(JSON.encoder.encode(stamp), to: stampURL)
             }
-            do { try projectLock.lock(shared: true) } catch { return result(.error, "build lock: \(error)") }
-            if let stamp = readStamp(stampURL), stamp.key == key { break }
-            xctestrun = nil  // someone rebuilt between unlock and shared lock: go again
+            builtFingerprint = fp
+            drift = snapshotRoot == nil && fp != req.source.fingerprint
+            xctestrun = currentRun(key).flatMap(cloneProducts)
+            projectLock.unlock()
         }
-        guard let xctestrun else { return result(.error, "products kept changing under the build lock") }
+        guard let xctestrun else { return result(.error, "could not clone the built products for testing") }
         artifacts["xctestrun"] = xctestrun.path
 
         let filters: [String]

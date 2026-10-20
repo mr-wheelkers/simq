@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
 done
 case "$action" in
   build-for-testing)
-    echo "$args" >> "$S/builds"
+    echo "$(date +%s) $args" >> "$S/builds"
     sleep "$(num build-seconds)"
     if [ -f "$S/build-fail" ]; then echo "/src/App.swift:3:1: error: fake build error"; exit 65; fi
     mkdir -p "$dd/Build/Products"
@@ -55,7 +55,7 @@ PLIST
     udid="${dest##*id=}"
     if [ -f "$S/active-$udid" ]; then echo clash >> "$S/clashes"; fi
     touch "$S/active-$udid"
-    trap 'rm -f "$S/active-$udid"' EXIT
+    trap 'rm -f "$S/active-$udid"; echo "$(date +%s)" >> "$S/test-ends"' EXIT
     mode="$(cat "$S/test-mode" 2>/dev/null || echo pass)"
     # fail-class: fail only the runs that select that class.
     if [ -f "$S/fail-class" ] && grep -q -- "-only-testing:$(cat "$S/fail-class")" <<<"$args"; then mode=fail; fi
