@@ -405,7 +405,9 @@ public final class Worker {
         currentLock.lock(); let id = currentJob; currentLock.unlock()
         guard let id else { return }
         runner.cancel()
-        _ = try? link.send(BrokerRequest(op: .release, id: id, worker: info, reason: reason))
+        var req = BrokerRequest(op: .release, id: id, worker: info, reason: reason)
+        req.countAttempt = false
+        _ = try? link.send(req)
     }
 
     private var pendingReportURL: URL { state.appendingPathComponent("pending-report.json") }

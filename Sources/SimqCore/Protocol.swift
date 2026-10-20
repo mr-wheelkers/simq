@@ -15,6 +15,8 @@ public struct BrokerRequest: Codable, Sendable {
     public var phase: String?
     public var result: JobResult?
     public var reason: String?
+    /// release: false when the worker is only stopping, so the attempt is not counted. nil = true.
+    public var countAttempt: Bool?
     public var olderThan: Double?
     public var limit: Int?
 
@@ -84,7 +86,7 @@ extension BrokerCore {
             if !res.ok { res.error = "lease not held" }
         case .release:
             guard let id = req.id, let w = req.worker else { return .failure("release needs id and worker") }
-            res.ok = release(jobId: id, workerId: w.id, reason: req.reason ?? "released")
+            res.ok = release(jobId: id, workerId: w.id, reason: req.reason ?? "released", countAttempt: req.countAttempt ?? true)
         }
         return res
     }
