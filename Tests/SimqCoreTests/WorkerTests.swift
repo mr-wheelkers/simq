@@ -223,6 +223,7 @@ final class WorkerTests: XCTestCase {
         let parent = core.get(job.id)!
         XCTAssertEqual(parent.children?.count, 2)
         XCTAssertEqual(lines("enumerations").count, 1)
+        set("test-seconds", "4")  // long enough that running the shards one after the other would show
         let group = DispatchGroup()
         for w in [w1, w2] {
             group.enter()
@@ -237,6 +238,8 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(Set(done.result!.worker!.components(separatedBy: ", ")).count, 2, "both workers ran a shard")
         let tests = lines("tests")
         XCTAssertEqual(tests.count, 2)
+        let starts = tests.compactMap { Int($0.split(separator: " ")[0]) }
+        XCTAssertLessThanOrEqual(abs(starts[0] - starts[1]), 1, "the two shards test side by side, not one after the other")
         XCTAssertTrue(tests.allSatisfy { $0.contains("-only-testing:FakeTests/") || $0.contains("-only-testing:FakeUITests/") })
 
         // Durations were recorded (fake: A = 30s, B = 2s) and the next split puts A alone; the test list is cached.
@@ -248,5 +251,27 @@ final class WorkerTests: XCTestCase {
         let shards = core.get(again.id)!.children!.compactMap { core.get($0)?.request.only }
         XCTAssertTrue(shards.contains(["FakeTests/A"]), "\(shards)")
         XCTAssertEqual(lines("enumerations").count, 1, "test list cached for an unchanged build")
+    }
+
+    func testRebuildDoesNotWaitForARunningTest() throws {
+        let w1 = try makeWorker(1), w2 = try makeWorker(2)
+        _ = submit()
+        try w1.runOnce()  // warm build
+        set("test-seconds", "6")
+        let long = submit()
+        let started = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { started.signal(); _ = try? w1.runOnce() }
+        started.wait()
+        sleep(2)  // w1 is testing from its clone of the products
+        try "changed".write(to: project.appendingPathComponent("A.swift"), atomically: true, encoding: .utf8)
+        set("test-seconds", "0")
+        let changed = submit()
+        let t0 = Date()
+        try w2.runOnce()
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 4, "the rebuild ran while the long test was still going")
+        XCTAssertEqual(core.get(changed.id)?.result?.status, .passed)
+        XCTAssertEqual(lines("builds").count, 2)
+        for _ in 0..<40 where core.get(long.id)?.state != .done { usleep(250_000) }
+        XCTAssertEqual(core.get(long.id)?.result?.status, .passed, "the long run kept its own products")
     }
 }
