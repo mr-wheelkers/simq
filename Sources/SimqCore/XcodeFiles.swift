@@ -86,6 +86,83 @@ public func buildErrors(fromLog text: String, limit: Int = 20) -> [String] {
     return out
 }
 
+/// `xcodebuild -enumerate-tests -test-enumeration-style flat -test-enumeration-format json` output.
+public enum TestEnumeration {
+    public static func parse(_ data: Data) throws -> [String] {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
+        var out: [String] = []
+        for v in json["values"] as? [[String: Any]] ?? [] {
+            for t in v["enabledTests"] as? [[String: Any]] ?? [] {
+                if let id = t["identifier"] as? String, !out.contains(id) { out.append(id) }
+            }
+        }
+        return out
+    }
+}
+
+/// Deals test classes into shards.
+public enum ShardPlanner {
+    /// `Target/Class/test()` → `Target/Class` (deeper Swift Testing suites stay with their top-level suite).
+    public static func classOf(_ test: String) -> String {
+        let parts = test.split(separator: "/")
+        return parts.count >= 2 ? parts.prefix(2).joined(separator: "/") : test
+    }
+
+    /// Longest-processing-time first: each class, heaviest first, onto the group with the least work so far.
+    /// A class without history weighs its test count times a per-test estimate: the lower median of known classes
+    /// in the same target (UI and unit targets differ by orders of magnitude), else of all known classes, else 1s.
+    public static func plan(tests: [String], shards: Int, durations: [String: Double]) -> [[String]] {
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for t in tests {
+            let c = classOf(t)
+            if counts[c] == nil { order.append(c) }
+            counts[c, default: 0] += 1
+        }
+        func lowerMedian(_ xs: [Double]) -> Double? { xs.isEmpty ? nil : xs.sorted()[(xs.count - 1) / 2] }
+        let target = { (c: String) in String(c.split(separator: "/").first ?? Substring(c)) }
+        let known = durations.compactMap { k, v in counts[k].map { (k, v / Double($0)) } }
+        let global = lowerMedian(known.map(\.1)) ?? 1.0
+        func estimate(_ c: String) -> Double {
+            if let d = durations[c] { return d }
+            let sameTarget = known.filter { target($0.0) == target(c) }.map(\.1)
+            return Double(counts[c]!) * (lowerMedian(sameTarget) ?? global)
+        }
+        let weighted = order.map { ($0, estimate($0)) }.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
+        let n = max(1, min(shards, weighted.count))
+        var groups = Array(repeating: [String](), count: n)
+        var load = Array(repeating: 0.0, count: n)
+        for (c, w) in weighted {
+            let i = load.indices.min { load[$0] != load[$1] ? load[$0] < load[$1] : $0 < $1 }!
+            groups[i].append(c)
+            load[i] += w
+        }
+        return groups.filter { !$0.isEmpty }.map { $0.sorted() }
+    }
+
+    /// Seconds per `Target/Class` from `xcresulttool get test-results tests`.
+    public static func classDurations(fromTestResults data: Data) throws -> [String: Double] {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
+        var out: [String: Double] = [:]
+        func sum(_ node: [String: Any]) -> Double {
+            if node["nodeType"] as? String == "Test Case" { return node["durationInSeconds"] as? Double ?? 0 }
+            return (node["children"] as? [[String: Any]] ?? []).reduce(0) { $0 + sum($1) }
+        }
+        func walk(_ node: [String: Any]) {
+            let type = node["nodeType"] as? String ?? ""
+            if type.hasSuffix("test bundle"), let target = node["name"] as? String {
+                for suite in node["children"] as? [[String: Any]] ?? [] where suite["nodeType"] as? String == "Test Suite" {
+                    if let name = suite["name"] as? String { out["\(target)/\(name)", default: 0] += sum(suite) }
+                }
+                return
+            }
+            for c in node["children"] as? [[String: Any]] ?? [] { walk(c) }
+        }
+        for n in json["testNodes"] as? [[String: Any]] ?? [] { walk(n) }
+        return out
+    }
+}
+
 /// `xcresulttool export attachments` manifest: test identifier → exported files.
 public enum AttachmentManifest {
     public static func parse(_ data: Data, directory: URL) throws -> [String: [String]] {

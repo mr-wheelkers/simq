@@ -63,6 +63,7 @@ and how to submit, how to read results), `/simq-status`, and `/simq-setup` (inst
 simq submit --wait                                # all tests of the project in the current directory
 simq submit ~/src/App --wait --kind unit          # unit test bundles only
 simq submit --wait --only AppTests/ParserTests --only AppUITests/LoginTests/testLogin
+simq submit --wait --shards 2                     # split by test class over 2 workers, one merged result
 simq submit --wait --json                         # job + result as JSON
 simq submit                                       # queue and print the id; later: simq wait ID
 simq status [ID]                                  # workers, queue, recent results / one job
@@ -94,6 +95,7 @@ runtime = "26.5"
 timeout = 1800                     # test run wall clock, seconds
 build_timeout = 3600
 test_timeout = 600                 # per test (XCTest rounds up to minutes)
+shards = 2                         # split each run over up to 2 workers by test class
 ```
 
 Generated projects (`generate`) should be git-ignored, or regenerating them changes the fingerprint.
@@ -147,6 +149,11 @@ goes straight to testing, and a small change rebuilds incrementally.
   build cold. A snapshot job carries the commit plus a patch of the dirty tree (untracked files included, built in a
   temporary index and object directory, so the submitter's repository is never written to); the worker applies it in
   one simq-owned checkout per repository (`git clone --shared`), shared by all worktrees.
+- **Sharding** (`--shards N`): the worker that claims the job builds it, lists its tests (`-enumerate-tests`, cached
+  per build), and deals the test classes into N groups, slowest first onto the lightest group, using per-class
+  durations recorded from earlier runs. The broker queues one shard per group ahead of other work, any worker takes
+  them (the build is warm, so they skip it), and the parent's result is the merge: counts summed, failures
+  concatenated, test time = the slowest shard.
 - **Builds are serialised per project** with a file lock: exclusive while building, shared while tests read the
   products, so two workers on one project build once.
 

@@ -48,6 +48,9 @@ simq submit --wait --only AppTests/ParserTests/testEmpty --only AppUITests/Login
 simq submit --wait --skip AppUITests/SlowTests
 ```
 
+For a big suite (many UI tests), `--shards 2` (or `shards = 2` in `.simq.toml`) splits it by test class over two
+workers and returns one merged result; it only pays off when at least two workers are free.
+
 `--only` / `--skip` take xcodebuild test identifiers: `Target`, `Target/Class`, `Target/Class/testMethod`
 (Swift Testing: `Target/Suite/test()`). They repeat and accept comma lists.
 

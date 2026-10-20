@@ -76,6 +76,11 @@ public struct JobRequest: Codable, Sendable, Equatable {
     /// repository instead of the submitter's directory: one warm DerivedData for every worktree of a repository,
     /// and edits made after submitting do not leak into the run. Needs git. nil = false.
     public var snapshot: Bool?
+    /// Split the run over up to this many workers by test class (balanced by recorded durations). nil/1 = one run.
+    public var shards: Int?
+    /// Set on the jobs a sharded job is split into: the parent's id and this shard's number (1-based).
+    public var parent: String?
+    public var shardIndex: Int?
 
     public init(source: SourceRef, build: BuildSpec, device: DeviceSpec = DeviceSpec(), kind: TestKind = .all,
                 only: [String] = [], skip: [String] = [], priority: Int = 0, timeout: Int = 1800,
@@ -189,6 +194,8 @@ public struct Job: Codable, Sendable, Equatable {
     public var cancelRequested: Bool
     public var result: JobResult?
     public var events: [JobEvent]
+    /// A sharded job's shards; the parent finishes when all of them have.
+    public var children: [String]?
 }
 
 /// What a worker can run; jobs match on it.
