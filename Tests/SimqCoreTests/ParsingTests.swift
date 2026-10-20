@@ -47,6 +47,13 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(cfg.scheme, "Thing")
     }
 
+    func testGeneratedProjectIsNotAutodetected() throws {
+        let root = tempDir("gen")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+        try "generate = \"xcodegen\"\nscheme = \"App\"\n".write(to: root.appendingPathComponent(".simq.toml"), atomically: true, encoding: .utf8)
+        XCTAssertNil(try ProjectConfig.load(from: root.path).project, "same config, same build key, whether or not the project was generated yet")
+    }
+
     func testUnknownTomlKeyIsAnError() throws {
         let root = tempDir("bad")
         try "scheem = \"A\"\n".write(to: root.appendingPathComponent(".simq.toml"), atomically: true, encoding: .utf8)

@@ -28,7 +28,11 @@ done
 case "$action" in
   build-for-testing)
     echo "$(date +%s) $args" >> "$S/builds"
+    src() { find . -name '*.swift' -type f -exec cat {} + 2>/dev/null | shasum; }
+    before="$(src)"
     sleep "$(num build-seconds)"
+    # The sources must not change while a build reads them.
+    [ "$(src)" = "$before" ] || echo "$PWD" >> "$S/source-changed-during-build"
     if [ -f "$S/build-fail" ]; then echo "/src/App.swift:3:1: error: fake build error"; exit 65; fi
     mkdir -p "$dd/Build/Products"
     cat > "$dd/Build/Products/Fake_iphonesimulator26.5-arm64.xctestrun" <<PLIST
