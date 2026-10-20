@@ -184,6 +184,9 @@ public struct ProjectConfig: Sendable, Equatable {
     }
 
     mutating func autodetect() {
+        // A generated project may or may not exist yet; picking it up would make the same config mean two
+        // different builds. Leave it to xcodebuild (it finds the only project in the directory).
+        if generate != nil && project == nil && workspace == nil { return }
         guard project == nil && workspace == nil else {
             if scheme == nil { scheme = ((workspace ?? project)! as NSString).lastPathComponent.components(separatedBy: ".").first }
             return

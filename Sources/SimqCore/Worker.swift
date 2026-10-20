@@ -215,7 +215,13 @@ public final class JobExecutor {
             if currentRun(key) != nil {
                 buildSkipped = true  // another worker built it while we waited
             } else {
+                // The checkout is shared by every snapshot job of this repository, whatever its build key: hold it
+                // from writing the snapshot until the build has read it.
+                let checkoutLock = FileLock(snapshotRoot.map { $0.appendingPathExtension("lock") } ?? dd.appendingPathComponent("unused.lock"))
+                defer { checkoutLock.unlock() }
                 if let snapshotRoot {
+                    onPhase("waiting for the checkout")
+                    do { try checkoutLock.lock() } catch { return result(.error, "checkout lock: \(error)") }
                     onPhase("preparing snapshot")
                     if let problem = prepareSnapshot(req.source, at: snapshotRoot, log: buildLog) {
                         return result(.error, "snapshot: \(problem)") { $0.buildErrors = [tail(buildLog, lines: 15)] }

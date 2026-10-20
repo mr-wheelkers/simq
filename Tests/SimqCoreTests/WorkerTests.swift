@@ -274,4 +274,41 @@ final class WorkerTests: XCTestCase {
         for _ in 0..<40 where core.get(long.id)?.state != .done { usleep(250_000) }
         XCTAssertEqual(core.get(long.id)?.result?.status, .passed, "the long run kept its own products")
     }
+
+    func testSnapshotJobsWithDifferentBuildKeysDoNotShareACheckoutMidBuild() throws {
+        let repo = tempDir("race")
+        let git = { (dir: URL, args: [String]) in XCTAssertEqual(shell("/usr/bin/git", ["-C", dir.path] + args).status, 0, args.joined(separator: " ")) }
+        git(repo, ["init", "-q"]); git(repo, ["config", "user.email", "t@t"]); git(repo, ["config", "user.name", "t"])
+        let ios = repo.appendingPathComponent("ios")
+        try FileManager.default.createDirectory(at: ios, withIntermediateDirectories: true)
+        try "one".write(to: ios.appendingPathComponent("A.swift"), atomically: true, encoding: .utf8)
+        git(repo, ["add", "."]); git(repo, ["commit", "-qm", "one"])
+        try "two".write(to: ios.appendingPathComponent("A.swift"), atomically: true, encoding: .utf8)
+        git(repo, ["commit", "-qam", "two"])
+        let wt = tempDir("race-wt"); try FileManager.default.removeItem(at: wt)
+        git(repo, ["worktree", "add", "-q", "--detach", wt.path, "HEAD~1"])
+
+        func job(_ tree: URL, project: String?) -> Job {
+            let dir = tree.appendingPathComponent("ios")
+            let src = Fingerprint.compute(dir: dir.path)
+            var req = JobRequest(source: SourceRef(path: src.gitRoot!, repo: src.repo, sha: src.sha, fingerprint: src.fingerprint, dirty: false),
+                                 build: BuildSpec(workdir: dir.path, project: project, scheme: "Fake"))
+            req.snapshot = true
+            return core.submit(req)
+        }
+        set("build-seconds", "3")
+        // Different specs → different DerivedData (and project locks), same repository → same checkout.
+        let a = job(repo, project: "Fake.xcodeproj"), b = job(wt, project: nil)
+        let w1 = try makeWorker(1), w2 = try makeWorker(2)
+        let group = DispatchGroup()
+        for w in [w1, w2] {
+            group.enter()
+            DispatchQueue.global().async { _ = try? w.runOnce(); group.leave() }
+        }
+        group.wait()
+        XCTAssertEqual(lines("builds").count, 2)
+        XCTAssertEqual(lines("source-changed-during-build"), [], "a build's sources changed under it")
+        XCTAssertEqual(core.get(a.id)?.result?.status, .passed)
+        XCTAssertEqual(core.get(b.id)?.result?.status, .passed)
+    }
 }
