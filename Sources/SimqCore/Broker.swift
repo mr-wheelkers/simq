@@ -133,11 +133,13 @@ public final class BrokerCore {
         }
     }
 
-    /// A worker hit an infrastructure problem it could not heal: put the job back for another try.
+    /// Puts a running job back in the queue. `countAttempt: false` is for a worker that is only shutting down
+    /// (the job did nothing wrong), so restarts do not use up the job's attempts.
     @discardableResult
-    public func release(jobId: String, workerId: String, reason: String) -> Bool {
+    public func release(jobId: String, workerId: String, reason: String, countAttempt: Bool = true) -> Bool {
         locked {
-            guard let job = jobs[jobId], job.state == .running, job.lease?.worker == workerId else { return false }
+            guard var job = jobs[jobId], job.state == .running, job.lease?.worker == workerId else { return false }
+            if !countAttempt { job.attempts = max(0, job.attempts - 1) }
             requeueLocked(job, reason: "released by \(workerId): \(reason)")
             workers[workerId]?.job = nil
             return true

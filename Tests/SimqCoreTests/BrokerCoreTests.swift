@@ -123,6 +123,20 @@ final class BrokerCoreTests: XCTestCase {
         XCTAssertEqual(core.claim(worker: worker("w2"))?.attempts, 2)
     }
 
+    func testShutdownReleaseDoesNotUseUpAttempts() {
+        let job = core.submit(request())
+        for n in 1...5 {
+            XCTAssertEqual(core.claim(worker: worker("w\(n)"))?.attempts, 1)
+            XCTAssertTrue(core.release(jobId: job.id, workerId: "w\(n)", reason: "worker stopped", countAttempt: false))
+            XCTAssertEqual(core.get(job.id)?.state, .queued, "restart \(n) re-queues instead of giving up")
+        }
+        var req = BrokerRequest(op: .release, id: job.id, worker: worker("w9"), reason: "stopping")
+        req.countAttempt = false
+        _ = core.claim(worker: worker("w9"))
+        XCTAssertTrue(core.handle(req).ok)
+        XCTAssertEqual(core.get(job.id)?.attempts, 0)
+    }
+
     func testStoreResolvesDuplicateAfterCrash() throws {
         let job = core.submit(request())
         _ = core.claim(worker: worker("w1"))
