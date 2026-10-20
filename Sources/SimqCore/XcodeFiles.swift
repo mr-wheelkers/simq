@@ -85,3 +85,29 @@ public func buildErrors(fromLog text: String, limit: Int = 20) -> [String] {
     }
     return out
 }
+
+/// `xcresulttool export attachments` manifest: test identifier → exported files.
+public enum AttachmentManifest {
+    public static func parse(_ data: Data, directory: URL) throws -> [String: [String]] {
+        guard let list = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw CocoaError(.coderReadCorrupt) }
+        var out: [String: [String]] = [:]
+        for entry in list {
+            guard let id = entry["testIdentifier"] as? String else { continue }
+            for a in entry["attachments"] as? [[String: Any]] ?? [] {
+                guard let name = a["exportedFileName"] as? String else { continue }
+                out[id, default: []].append(directory.appendingPathComponent(name).path)
+            }
+        }
+        return out
+    }
+
+    /// Adds each failure's files; manifest ids omit the target (`Class/test()`), failures carry it.
+    public static func attach(_ files: [String: [String]], to failures: [TestFailure]) -> [TestFailure] {
+        failures.map { f in
+            var f = f
+            let matches = files.filter { id, _ in f.test == id || f.test.hasSuffix("/" + id) }.flatMap(\.value)
+            if !matches.isEmpty { f.attachments = Array(Set(matches)).sorted() }
+            return f
+        }
+    }
+}

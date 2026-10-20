@@ -294,8 +294,13 @@ public final class JobExecutor {
                 case .failed: text = "\(s.failed) failed, \(s.passed) passed" + (s.skipped > 0 ? ", \(s.skipped) skipped" : "")
                 default: text = "no tests ran (check --only / --kind)"
                 }
+                var failures = s.failures
+                if !failures.isEmpty, let files = exportFailureAttachments(bundle, to: art.appendingPathComponent("attachments")) {
+                    failures = AttachmentManifest.attach(files, to: failures)
+                    artifacts["attachments"] = art.appendingPathComponent("attachments").path
+                }
                 return result(status, text) { r in
-                    r.passed = s.passed; r.failed = s.failed; r.skipped = s.skipped; r.failures = s.failures
+                    r.passed = s.passed; r.failed = s.failed; r.skipped = s.skipped; r.failures = failures
                     r.buildSkipped = buildSkipped; r.sourceDrift = drift; r.builtFingerprint = builtFingerprint
                 }
             }
@@ -356,6 +361,20 @@ public final class JobExecutor {
             guard run(["-C", root.path, "apply", "--binary", "--whitespace=nowarn", patch]) else { return "the patch does not apply on \(sha.prefix(12))" }
         }
         return nil
+    }
+
+    /// Exports what XCTest attached to failures (screenshots of failing UI tests). nil when there is nothing.
+    private func exportFailureAttachments(_ bundle: URL, to dir: URL) -> [String: [String]]? {
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let r = CommandRunner().run(config.xcrun, ["xcresulttool", "export", "attachments", "--path", bundle.path,
+                                                   "--output-path", dir.path, "--only-failures"], capture: true, timeout: 300)
+        guard r.status == 0, let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
+              let files = try? AttachmentManifest.parse(data, directory: dir), !files.isEmpty else {
+            if r.status != 0 { Log.error("export attachments: exit \(r.status) \(r.output.prefix(200))") }
+            return nil
+        }
+        return files
     }
 
     private func readSummary(_ bundle: URL) -> XCResultSummary? {

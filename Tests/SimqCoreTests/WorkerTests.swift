@@ -90,6 +90,9 @@ final class WorkerTests: XCTestCase {
         let r = core.get(failing.id)!.result!
         XCTAssertEqual(r.status, .failed)
         XCTAssertEqual(r.failures.first?.test, "FakeTests/testBad()")
+        let shot = try XCTUnwrap(r.failures.first?.attachments?.first)
+        XCTAssertTrue(shot.hasSuffix("attachments/testBad_1.png"), shot)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: shot))
         XCTAssertEqual(r.status.exitCode, 1)
 
         set("build-fail", "")

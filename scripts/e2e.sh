@@ -3,7 +3,8 @@
 # fixture through pass / fail / hang / skip-build / concurrent / kill -9 scenarios.
 #   scripts/e2e.sh                       FaultApp only
 #   E2E_PROJECT=~/src/App scripts/e2e.sh also runs that project's unit tests next to FaultApp
-# Creates simulators simq-golden, simq-1, simq-2 (kept for the next run; `simq uninstall --delete-simulators`).
+# Its workers are 11 and 12 (simulators simq-11, simq-12, cloned from simq-golden), so it can run next to an
+# installed simq (workers 1…N). Simulators are kept for the next run; `simq uninstall --delete-simulators` removes them.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -26,8 +27,8 @@ t() { local s=$(date +%s); "$@"; local rc=$?; echo "      took $(( $(date +%s) -
 
 start broker
 sleep 1
-start worker 1; w1=$last
-start worker 2; w2=$last
+start worker 11; w1=$last
+start worker 12; w2=$last
 
 echo "== pass (cold build)"
 t "$simq" submit "$fault" --wait --only FaultAppTests/PassingTests; check "pass" 0 $?
@@ -39,6 +40,8 @@ echo "== default run: one deliberate failure, slow test, UI test"
 out=$(t "$simq" submit "$fault" --wait); rc=$?; echo "$out"
 check "failure reported" 1 $rc
 grep -q "FailingTests/testDeliberateFailure" <<<"$out" && echo "ok    failing test named" || { echo "FAIL  failing test not named"; fails=$((fails + 1)); }
+shot=$(grep -A6 "FailingUITests/testDeliberateUIFailure" <<<"$out" | sed -n 's/^ *attachment: //p' | head -1)
+[ -n "$shot" ] && [ -f "$shot" ] && echo "ok    UI failure screenshot exported: $shot" || { echo "FAIL  no UI failure attachment"; fails=$((fails + 1)); }
 echo "== hang: wall-clock timeout"
 t "$simq" submit "$fault" --wait --only FaultAppHangTests --timeout 45 --test-timeout 600; check "hang times out" 3 $?
 echo "== after the hang the simulator is healed and works"
@@ -62,7 +65,7 @@ for _ in $(seq 1 120); do
   sleep 1
 done
 victim=${st##*/}
-if [ "$victim" = 1 ]; then kill -9 "$w1"; start worker 1; w1=$last; else kill -9 "$w2"; start worker 2; w2=$last; fi
+if [ "$victim" = 11 ]; then kill -9 "$w1"; start worker 11; w1=$last; else kill -9 "$w2"; start worker 12; w2=$last; fi
 echo "      killed worker $victim while: $st"
 t "$simq" wait "$c" --quiet; check "re-queued after kill -9" 0 $?
 "$simq" status "$c" | grep -E "expired|claimed" | sed 's/^/      /'

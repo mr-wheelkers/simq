@@ -135,6 +135,7 @@ struct Client {
         for f in r.failures.prefix(30) {
             print("  ✗ \(f.test)")
             for line in f.message.split(separator: "\n").prefix(4) { print("      \(line)") }
+            for a in (f.attachments ?? []).prefix(5) { print("      attachment: \(a)") }
         }
         if r.failures.count > 30 { print("  … \(r.failures.count - 30) more (simq status \(job.id) --json)") }
         for e in r.buildErrors.prefix(20) {

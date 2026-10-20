@@ -1,6 +1,15 @@
 #!/bin/bash
-# Fake xcrun: only `xcresulttool get test-results summary --path P` and `xcresulttool version`.
+# Fake xcrun: `xcresulttool get test-results summary --path P`, `export attachments`, `version`.
 if [ "$1" = xcresulttool ] && [ "$2" = version ]; then echo "xcresulttool version fake"; exit 0; fi
+if [ "$1" = xcresulttool ] && [ "$2" = export ]; then
+  bundle="" out=""
+  while [ $# -gt 0 ]; do case "$1" in --path) bundle="$2"; shift ;; --output-path) out="$2"; shift ;; esac; shift; done
+  mkdir -p "$out"
+  if grep -q '"failedTests":0' "$bundle/summary.json"; then echo '[]' > "$out/manifest.json"; exit 0; fi
+  printf 'PNG' > "$out/testBad_1.png"
+  echo '[{"testIdentifier":"testBad()","attachments":[{"exportedFileName":"testBad_1.png","suggestedHumanReadableName":"Screenshot","isAssociatedWithFailure":true,"configurationName":"c","deviceName":"d","deviceId":"x"}]}]' > "$out/manifest.json"
+  exit 0
+fi
 if [ "$1" = xcresulttool ]; then
   while [ $# -gt 0 ]; do [ "$1" = --path ] && { cat "$2/summary.json"; exit $?; }; shift; done
 fi
