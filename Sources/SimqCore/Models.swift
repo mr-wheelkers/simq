@@ -122,7 +122,11 @@ public struct TestFailure: Codable, Sendable, Equatable {
     public var test: String
     public var target: String?
     public var message: String
-    public init(test: String, target: String?, message: String) { self.test = test; self.target = target; self.message = message }
+    /// Files XCTest attached to this failure (UI failure screenshots, …), exported into the job's artifacts.
+    public var attachments: [String]?
+    public init(test: String, target: String?, message: String, attachments: [String]? = nil) {
+        self.test = test; self.target = target; self.message = message; self.attachments = attachments
+    }
 }
 
 public struct Timings: Codable, Sendable, Equatable {

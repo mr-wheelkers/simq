@@ -78,6 +78,15 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(s.failures, [TestFailure(test: "T/Suite/testBad()", target: "T", message: "boom")])
     }
 
+    func testAttachmentManifest() throws {
+        let json = #"[{"testIdentifier":"LoginTests/testLogin()","attachments":[{"exportedFileName":"a.png"},{"exportedFileName":"b.png"}]},{"testIdentifier":"Other/testX()","attachments":[]}]"#
+        let files = try AttachmentManifest.parse(Data(json.utf8), directory: URL(fileURLWithPath: "/art"))
+        let out = AttachmentManifest.attach(files, to: [TestFailure(test: "AppUITests/LoginTests/testLogin()", target: "AppUITests", message: "m"),
+                                                         TestFailure(test: "AppTests/Unrelated/testY()", target: "AppTests", message: "m")])
+        XCTAssertEqual(out[0].attachments, ["/art/a.png", "/art/b.png"])
+        XCTAssertNil(out[1].attachments)
+    }
+
     func testBuildErrors() {
         let log = "CompileSwift\n/a/B.swift:3:1: error: cannot find 'x' in scope\nwarning: meh\n/a/B.swift:3:1: error: cannot find 'x' in scope\nxcodebuild: error: Scheme Foo is not currently configured\n"
         XCTAssertEqual(buildErrors(fromLog: log), ["/a/B.swift:3:1: error: cannot find 'x' in scope", "xcodebuild: error: Scheme Foo is not currently configured"])

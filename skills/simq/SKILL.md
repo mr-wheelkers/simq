@@ -57,7 +57,8 @@ test run), `--test-timeout SEC` (per test), `--priority N` (higher first; leave 
 
 ## Reading results
 
-- The summary names each failed test with its message, the timings (`build skipped` when the tree was unchanged)
+- The summary names each failed test with its message and any `attachment:` files XCTest recorded for it (a
+  failing UI test gets a screenshot — look at it with the Read tool before guessing what the screen showed), the timings (`build skipped` when the tree was unchanged)
   and the `.xcresult` path. `--json` gives `result.failures[]`, `result.buildErrors[]`, `result.timings`,
   `result.artifacts` (logs, xcresult).
 - `simq log ID` prints the test log (`--build` for the build log, `--follow` to stream it while it runs).
