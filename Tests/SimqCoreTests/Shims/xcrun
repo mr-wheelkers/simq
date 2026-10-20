@@ -11,7 +11,7 @@ if [ "$1" = xcresulttool ] && [ "$2" = export ]; then
   exit 0
 fi
 if [ "$1" = xcresulttool ] && [ "$3" = test-results ] && [ "$4" = tests ]; then
-  echo '{"testNodes":[{"nodeType":"Test Plan","name":"Fake","children":[{"nodeType":"Unit test bundle","name":"FakeTests","children":[{"nodeType":"Test Suite","name":"A","children":[{"nodeType":"Test Case","name":"test1()","durationInSeconds":30}]},{"nodeType":"Test Suite","name":"B","children":[{"nodeType":"Test Case","name":"test1()","durationInSeconds":2}]}]}]}]}'
+  echo '{"testNodes":[{"nodeType":"Test Plan","name":"Fake","children":[{"nodeType":"Unit test bundle","name":"FakeTests","children":[{"nodeType":"Test Suite","name":"A","children":[{"nodeType":"Test Case","name":"test1()","nodeIdentifier":"A/test1()","durationInSeconds":30}]},{"nodeType":"Test Suite","name":"Display name of B","children":[{"nodeType":"Test Case","name":"test1()","nodeIdentifier":"B/test1()","durationInSeconds":2}]}]}]}]}'
   exit 0
 fi
 if [ "$1" = xcresulttool ]; then
