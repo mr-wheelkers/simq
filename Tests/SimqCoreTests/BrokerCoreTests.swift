@@ -146,6 +146,40 @@ final class BrokerCoreTests: XCTestCase {
         XCTAssertNotNil(core.get(keep.id))
     }
 
+    func testSweepKeepsWhatIsStillNeeded() throws {
+        let fm = FileManager.default
+        let patches = paths.root.appendingPathComponent("patches")
+        try fm.createDirectory(at: patches, withIntermediateDirectories: true)
+        let old = Date().addingTimeInterval(-30 * 86400)
+        func file(_ url: URL) throws { try Data("x".utf8).write(to: url); try fm.setAttributes([.modificationDate: old], ofItemAtPath: url.path) }
+        let needed = patches.appendingPathComponent("needed.patch"), stale = patches.appendingPathComponent("stale.patch")
+        try file(needed); try file(stale)
+        var req = request()
+        req.source.patchPath = needed.path
+        _ = core.submit(req)  // queued: its patch must survive
+
+        let unused = paths.derived.appendingPathComponent("Old-1"), busy = paths.derived.appendingPathComponent("Busy-2")
+        for d in [unused, busy] {
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+            try file(d.appendingPathComponent("simq-stamp.json"))
+        }
+        let held = FileLock(busy.appendingPathComponent("build.lock"))
+        try held.lock(shared: true)  // a worker is testing from it
+        defer { held.unlock() }
+
+        let dry = core.sweep(resultAge: 7 * 86400, derivedAge: 14 * 86400, dryRun: true)
+        XCTAssertEqual(dry.derived, ["Old-1"])
+        XCTAssertTrue(fm.fileExists(atPath: unused.path), "dry run removes nothing")
+
+        let r = core.sweep(resultAge: 7 * 86400, derivedAge: 14 * 86400)
+        XCTAssertEqual(r.derived, ["Old-1"])
+        XCTAssertEqual(r.patches, 1)
+        XCTAssertFalse(fm.fileExists(atPath: unused.path))
+        XCTAssertTrue(fm.fileExists(atPath: busy.path))
+        XCTAssertTrue(fm.fileExists(atPath: needed.path))
+        XCTAssertFalse(fm.fileExists(atPath: stale.path))
+    }
+
     func testProtocolRoundTripOverSocket() throws {
         let server = SocketServer(path: paths.root.appendingPathComponent("s.sock").path) { [core] in core!.handle($0) }
         try server.start()

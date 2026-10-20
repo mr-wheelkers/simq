@@ -68,7 +68,7 @@ simq submit                                       # queue and print the id; late
 simq status [ID]                                  # workers, queue, recent results / one job
 simq log ID [--build] [--follow]
 simq cancel ID
-simq prune [--days 7] [--derived-days 14]
+simq prune [--days 7] [--derived-days 14] [--dry-run]   # the broker also does this every 6h
 simq doctor [--fix]
 ```
 
@@ -102,7 +102,9 @@ Generated projects (`generate`) should be git-ignored, or regenerating them chan
 
 `~/Library/Application Support/simq/config.json` (written by `install`; `simq config` prints it): `workers`,
 `model`, `runtime` (null = newest), `leaseSeconds` (30), `maxConcurrentBuilds` (1: builds of different projects take
-turns too), `allowSimulatorServiceRestart` (false), `xcodebuild`, `xcrun`. Restart the agents after editing
+turns too), `allowSimulatorServiceRestart` (false), `pruneResultDays` (7), `pruneDerivedDays` (14),
+`pruneIntervalHours` (6; the broker cleans up on its own, 0 = off), `diskWarnGB` (60; `simq doctor` warns above it),
+`xcodebuild`, `xcrun`. Restart the agents after editing
 (`scripts/install.sh` again).
 
 `SIMQ_HOME` moves everything (queue, DerivedData, artifacts, socket); `SIMQ_SOCKET` moves only the socket.

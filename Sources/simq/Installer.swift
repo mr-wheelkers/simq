@@ -214,8 +214,16 @@ struct Doctor {
         }
 
         print("disk:")
-        let du = shell("/usr/bin/du", ["-sh", paths.derived.path, paths.artifacts.path])
-        for line in du.output.split(separator: "\n") { ok(String(line).replacingOccurrences(of: "\t", with: "  ")) }
+        let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1e9) }
+        var total: Int64 = 0
+        for (name, dir) in [("DerivedData", paths.derived), ("results", paths.artifacts), ("checkouts", paths.root.appendingPathComponent("checkouts"))] {
+            let used = diskUsage(dir)
+            total += used
+            ok("\(name): \(gb(used))")
+        }
+        let limit = Int64(config.diskWarnGB) * 1_000_000_000
+        if total > limit { warn("simq uses \(gb(total)), over diskWarnGB (\(config.diskWarnGB) GB): `simq prune`, or lower pruneDerivedDays") }
+        ok(config.pruneIntervalHours > 0 ? "broker prunes every \(config.pruneIntervalHours)h (results \(config.pruneResultDays)d, DerivedData \(config.pruneDerivedDays)d)" : "automatic prune off")
         print(problems == 0 ? "all good" : "\(problems) problem(s)")
         return problems == 0 ? 0 : 1
     }

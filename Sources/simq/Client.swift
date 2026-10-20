@@ -235,36 +235,17 @@ struct Client {
 
     func prune(_ argv: [String]) throws -> Int32 {
         let a = try Args(argv, flags: ["dry-run"])
-        let days = try a.int("days") ?? 7
-        let r = try call(BrokerRequest(op: .prune, olderThan: Double(days) * 86400))
-        print("removed \(r.ids?.count ?? 0) finished job(s) older than \(days) day(s)")
-        // DerivedData not built for `--derived-days` (default 14) and not locked by a worker.
-        let derivedDays = try a.int("derived-days") ?? 14
-        let cutoff = Date().addingTimeInterval(-Double(derivedDays) * 86400)
-        var freed = 0
-        for dir in (try? FileManager.default.contentsOfDirectory(at: paths.derived, includingPropertiesForKeys: nil)) ?? [] {
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
-            let stamp = dir.appendingPathComponent("simq-stamp.json")
-            let date = (try? stamp.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-                ?? (try? dir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-            guard date < cutoff else { continue }
-            let lock = FileLock(dir.appendingPathComponent("build.lock"))
-            guard (try? lock.tryLock()) == true else { continue }
-            if !a.has("dry-run") { try? FileManager.default.removeItem(at: dir) }
-            lock.unlock()
-            freed += 1
-            print("removed DerivedData \(dir.lastPathComponent)")
-        }
-        if freed == 0 { print("no DerivedData older than \(derivedDays) day(s)") }
-        // Dirty-tree patches of submitted jobs, kept as long as results are.
-        let patchCutoff = Date().addingTimeInterval(-Double(days) * 86400)
-        let patchDir = paths.root.appendingPathComponent("patches")
-        for f in (try? FileManager.default.contentsOfDirectory(at: patchDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-            if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < patchCutoff, !a.has("dry-run") {
-                try? FileManager.default.removeItem(at: f)
-            }
-        }
+        let config = PoolConfig.load(paths)
+        let days = try a.int("days") ?? config.pruneResultDays
+        let derivedDays = try a.int("derived-days") ?? config.pruneDerivedDays
+        var req = BrokerRequest(op: .prune, olderThan: Double(days) * 86400)
+        req.derivedOlderThan = Double(derivedDays) * 86400
+        req.dryRun = a.has("dry-run")
+        let r = try call(req).pruned ?? PruneReport()
+        let verb = a.has("dry-run") ? "would remove" : "removed"
+        print("\(verb) \(r.jobs.count) finished job(s) older than \(days) day(s)\(a.has("dry-run") ? " (not counted in a dry run)" : "")")
+        print("\(verb) \(r.derived.count) DerivedData dir(s) unused for \(derivedDays) day(s)\(r.derived.isEmpty ? "" : ": " + r.derived.joined(separator: ", "))")
+        print("\(verb) \(r.patches) old patch(es)")
         return 0
     }
 }
