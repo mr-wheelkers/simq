@@ -18,6 +18,9 @@ public struct BrokerRequest: Codable, Sendable {
     /// release: false when the worker is only stopping, so the attempt is not counted. nil = true.
     public var countAttempt: Bool?
     public var olderThan: Double?
+    /// prune: DerivedData age in seconds (nil = 14 days) and whether to only report.
+    public var derivedOlderThan: Double?
+    public var dryRun: Bool?
     public var limit: Int?
 
     public init(op: Op, job: JobRequest? = nil, id: String? = nil, worker: WorkerInfo? = nil, phase: String? = nil,
@@ -37,6 +40,7 @@ public struct BrokerResponse: Codable, Sendable {
     public var position: Int?
     public var heartbeat: HeartbeatReply?
     public var ids: [String]?
+    public var pruned: PruneReport?
     public var version: String?
 
     public init(ok: Bool, error: String? = nil) { self.ok = ok; self.error = error }
@@ -70,7 +74,10 @@ extension BrokerCore {
             guard let id = req.id, let resolved = get(id), let job = cancel(resolved.id) else { return .failure("no job \(req.id ?? "")") }
             res.job = job
         case .prune:
-            res.ids = prune(olderThan: req.olderThan ?? 7 * 86400)
+            let report = sweep(resultAge: req.olderThan ?? 7 * 86400, derivedAge: req.derivedOlderThan ?? 14 * 86400,
+                               dryRun: req.dryRun ?? false)
+            res.ids = report.jobs
+            res.pruned = report
         case .register:
             guard let w = req.worker else { return .failure("register needs a worker") }
             registerWorker(w)

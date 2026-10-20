@@ -142,6 +142,13 @@ public struct PoolConfig: Codable, Sendable, Equatable {
     public var maxConcurrentBuilds: Int = 1
     /// Allows the last healing step: killing CoreSimulatorService, which also disturbs simulators simq does not own.
     public var allowSimulatorServiceRestart: Bool = false
+    /// The broker's periodic cleanup: results/patches older than `pruneResultDays`, DerivedData unused for
+    /// `pruneDerivedDays`, every `pruneIntervalHours` (0 = never).
+    public var pruneResultDays: Int = 7
+    public var pruneDerivedDays: Int = 14
+    public var pruneIntervalHours: Int = 6
+    /// `simq doctor` warns above this much disk in simq's home.
+    public var diskWarnGB: Int = 60
     public var xcodebuild: String = "/usr/bin/xcodebuild"
     public var xcrun: String = "/usr/bin/xcrun"
 
@@ -164,6 +171,10 @@ public struct PoolConfig: Codable, Sendable, Equatable {
         leaseSeconds = try c.decodeIfPresent(Int.self, forKey: .leaseSeconds) ?? d.leaseSeconds
         maxConcurrentBuilds = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentBuilds) ?? d.maxConcurrentBuilds
         allowSimulatorServiceRestart = try c.decodeIfPresent(Bool.self, forKey: .allowSimulatorServiceRestart) ?? d.allowSimulatorServiceRestart
+        pruneResultDays = try c.decodeIfPresent(Int.self, forKey: .pruneResultDays) ?? d.pruneResultDays
+        pruneDerivedDays = try c.decodeIfPresent(Int.self, forKey: .pruneDerivedDays) ?? d.pruneDerivedDays
+        pruneIntervalHours = try c.decodeIfPresent(Int.self, forKey: .pruneIntervalHours) ?? d.pruneIntervalHours
+        diskWarnGB = try c.decodeIfPresent(Int.self, forKey: .diskWarnGB) ?? d.diskWarnGB
         xcodebuild = try c.decodeIfPresent(String.self, forKey: .xcodebuild) ?? d.xcodebuild
         xcrun = try c.decodeIfPresent(String.self, forKey: .xcrun) ?? d.xcrun
     }

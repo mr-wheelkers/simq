@@ -27,6 +27,19 @@ enum Daemons {
         }
         reaper.resume()
         signalSources.append(reaper)
+        if config.pruneIntervalHours > 0 {
+            let pruner = DispatchSource.makeTimerSource(queue: .global())
+            let every = Double(config.pruneIntervalHours) * 3600
+            pruner.schedule(deadline: .now() + 60, repeating: every)
+            pruner.setEventHandler {
+                let r = core.sweep(resultAge: Double(config.pruneResultDays) * 86400, derivedAge: Double(config.pruneDerivedDays) * 86400)
+                if !r.jobs.isEmpty || !r.derived.isEmpty || r.patches > 0 {
+                    Log.info("prune: \(r.jobs.count) result(s), \(r.derived.count) DerivedData dir(s), \(r.patches) patch(es)")
+                }
+            }
+            pruner.resume()
+            signalSources.append(pruner)
+        }
         dispatchMain()
     }
 
