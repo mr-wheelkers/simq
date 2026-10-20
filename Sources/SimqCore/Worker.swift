@@ -60,6 +60,8 @@ public final class JobExecutor {
     public var onPhase: (String) -> Void = { _ in }
     /// Set after a timeout or infrastructure failure: the next boot starts by healing.
     public var simulatorNeedsHeal = false
+    /// Set by `execute` when it split a sharded job instead of running it: the groups to hand to the broker.
+    public var pendingSplit: [[String]]?
 
     public init(paths: SimqPaths, config: PoolConfig, index: Int, sims: SimulatorProvider, runner: CommandRunner,
                 workerId: String, xcodeBuild: String) {
@@ -258,6 +260,22 @@ public final class JobExecutor {
         }
         testArgs += filters
 
+        pendingSplit = nil
+        if let n = req.shards, n > 1, req.parent == nil {
+            onPhase("listing tests")
+            switch planShards(n, xctestrun: xctestrun, device: device, filters: filters, dd: dd, stampURL: stampURL, log: testLog) {
+            case .success(let groups) where groups.count > 1:
+                pendingSplit = groups
+                return result(.passed, "split into \(groups.count) shards") { r in
+                    r.buildSkipped = buildSkipped; r.sourceDrift = drift; r.builtFingerprint = builtFingerprint
+                }
+            case .success:
+                notes.append("one test class: not sharded")
+            case .failure(let problem):
+                notes.append("not sharded: \(problem)")
+            }
+        }
+
         for attempt in 1...2 {
             if attempt > 1 {
                 onPhase("healing simulator")
@@ -294,6 +312,7 @@ public final class JobExecutor {
                 case .failed: text = "\(s.failed) failed, \(s.passed) passed" + (s.skipped > 0 ? ", \(s.skipped) skipped" : "")
                 default: text = "no tests ran (check --only / --kind)"
                 }
+                recordDurations(bundle, into: dd.appendingPathComponent("durations.json"))
                 return result(status, text) { r in
                     r.passed = s.passed; r.failed = s.failed; r.skipped = s.skipped; r.failures = s.failures
                     r.buildSkipped = buildSkipped; r.sourceDrift = drift; r.builtFingerprint = builtFingerprint
@@ -356,6 +375,42 @@ public final class JobExecutor {
             guard run(["-C", root.path, "apply", "--binary", "--whitespace=nowarn", patch]) else { return "the patch does not apply on \(sha.prefix(12))" }
         }
         return nil
+    }
+
+    struct ShardProblem: Error, CustomStringConvertible { var description: String }
+
+    /// Lists the tests the job selects (cached per build and filter set), groups them by `Target/Class` and deals
+    /// the classes into at most `n` groups, heaviest first onto the lightest group, weighted by recorded durations.
+    func planShards(_ n: Int, xctestrun: URL, device: SimDevice, filters: [String], dd: URL, stampURL: URL, log: URL) -> Result<[[String]], ShardProblem> {
+        let stampKey = readStamp(stampURL)?.key ?? "none"
+        let cache = dd.appendingPathComponent("tests-\(sha256(([stampKey] + filters).joined(separator: "\n")).prefix(16)).json")
+        if !FileManager.default.fileExists(atPath: cache.path) {
+            let tmp = cache.appendingPathExtension("tmp")
+            let r = runner.run(config.xcodebuild, ["test-without-building", "-xctestrun", xctestrun.path,
+                                                   "-destination", "platform=iOS Simulator,id=\(device.udid)",
+                                                   "-enumerate-tests", "-test-enumeration-style", "flat",
+                                                   "-test-enumeration-format", "json", "-test-enumeration-output-path", tmp.path] + filters,
+                               log: log, timeout: 600)
+            guard r.status == 0, rename(tmp.path, cache.path) == 0 else { return .failure(ShardProblem(description: "test enumeration failed (exit \(r.status))")) }
+        }
+        guard let data = try? Data(contentsOf: cache), let tests = try? TestEnumeration.parse(data) else {
+            try? FileManager.default.removeItem(at: cache)
+            return .failure(ShardProblem(description: "could not read the test list"))
+        }
+        let durations = (try? Data(contentsOf: dd.appendingPathComponent("durations.json")))
+            .flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+        return .success(ShardPlanner.plan(tests: tests, shards: n, durations: durations))
+    }
+
+    /// Per-class durations from a result bundle, merged into `file` (latest run wins).
+    func recordDurations(_ bundle: URL, into file: URL) {
+        let r = CommandRunner().run(config.xcrun, ["xcresulttool", "get", "test-results", "tests", "--path", bundle.path, "--compact"],
+                                    capture: true, timeout: 120)
+        guard r.status == 0, let start = r.output.firstIndex(of: "{"),
+              let fresh = try? ShardPlanner.classDurations(fromTestResults: Data(r.output[start...].utf8)), !fresh.isEmpty else { return }
+        var all = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+        all.merge(fresh) { $1 }
+        if let data = try? JSONEncoder().encode(all) { try? atomicWrite(data, to: file) }
     }
 
     private func readSummary(_ bundle: URL) -> XCResultSummary? {
@@ -487,6 +542,18 @@ public final class Worker {
 
         if wasLost {
             Log.error("lost the lease on \(job.id); dropping it (\(result.status.rawValue))")
+            return true
+        }
+        if let groups = executor.pendingSplit {
+            executor.pendingSplit = nil
+            var req = BrokerRequest(op: .split, id: job.id, worker: info, result: result)
+            req.groups = groups
+            if let r = try? link.send(req), r.ok {
+                Log.info("split \(job.id) into \(groups.count) shards")
+            } else {
+                Log.error("broker refused to split \(job.id); handing it back")
+                _ = try? link.send(BrokerRequest(op: .release, id: job.id, worker: info, reason: "split refused"))
+            }
             return true
         }
         Log.info("finished \(job.id): \(result.status.rawValue) — \(result.summary)")

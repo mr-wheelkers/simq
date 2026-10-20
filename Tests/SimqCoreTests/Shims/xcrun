@@ -1,6 +1,10 @@
 #!/bin/bash
 # Fake xcrun: only `xcresulttool get test-results summary --path P` and `xcresulttool version`.
 if [ "$1" = xcresulttool ] && [ "$2" = version ]; then echo "xcresulttool version fake"; exit 0; fi
+if [ "$1" = xcresulttool ] && [ "$3" = test-results ] && [ "$4" = tests ]; then
+  echo '{"testNodes":[{"nodeType":"Test Plan","name":"Fake","children":[{"nodeType":"Unit test bundle","name":"FakeTests","children":[{"nodeType":"Test Suite","name":"A","children":[{"nodeType":"Test Case","name":"test1()","durationInSeconds":30}]},{"nodeType":"Test Suite","name":"B","children":[{"nodeType":"Test Case","name":"test1()","durationInSeconds":2}]}]}]}]}'
+  exit 0
+fi
 if [ "$1" = xcresulttool ]; then
   while [ $# -gt 0 ]; do [ "$1" = --path ] && { cat "$2/summary.json"; exit $?; }; shift; done
 fi

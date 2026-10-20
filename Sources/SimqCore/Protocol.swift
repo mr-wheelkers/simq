@@ -5,7 +5,7 @@ import Foundation
 public struct BrokerRequest: Codable, Sendable {
     public enum Op: String, Codable, Sendable {
         case ping, submit, get, list, cancel, prune
-        case register, claim, heartbeat, report, release
+        case register, claim, heartbeat, report, release, split
     }
     public var schema: Int = simqSchemaVersion
     public var op: Op
@@ -17,6 +17,8 @@ public struct BrokerRequest: Codable, Sendable {
     public var reason: String?
     public var olderThan: Double?
     public var limit: Int?
+    /// split: the test groups, one shard each.
+    public var groups: [[String]]?
 
     public init(op: Op, job: JobRequest? = nil, id: String? = nil, worker: WorkerInfo? = nil, phase: String? = nil,
                 result: JobResult? = nil, reason: String? = nil, olderThan: Double? = nil, limit: Int? = nil) {
@@ -82,6 +84,10 @@ extension BrokerCore {
             guard let id = req.id, let w = req.worker, let r = req.result else { return .failure("report needs id, worker, result") }
             res.ok = report(jobId: id, workerId: w.id, result: r)
             if !res.ok { res.error = "lease not held" }
+        case .split:
+            guard let id = req.id, let w = req.worker, let g = req.groups, let partial = req.result else { return .failure("split needs id, worker, groups, result") }
+            guard let children = split(jobId: id, workerId: w.id, groups: g, partial: partial) else { return .failure("lease not held or fewer than 2 groups") }
+            res.jobs = children
         case .release:
             guard let id = req.id, let w = req.worker else { return .failure("release needs id and worker") }
             res.ok = release(jobId: id, workerId: w.id, reason: req.reason ?? "released")

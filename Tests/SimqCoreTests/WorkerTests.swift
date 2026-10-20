@@ -206,4 +206,44 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("ios/A.swift"), encoding: .utf8), "a")
         XCTAssertEqual(shell("/usr/bin/git", ["-C", repo.path, "status", "--porcelain"]).output, "", "the user's repo is untouched")
     }
+
+    func testShardedJobSplitsRunsOnBothWorkersAndRecordsDurations() throws {
+        set("test-seconds", "1")
+        let w1 = try makeWorker(1), w2 = try makeWorker(2)
+        var job = submit()
+        var req = job.request
+        req.shards = 2
+        job = core.submit(req)
+        _ = core.cancel(core.list().first { $0.request.shards == nil && $0.state == .queued }!.id)  // drop the plain one
+
+        XCTAssertTrue(try w1.runOnce(), "w1 builds, lists tests and splits")
+        let parent = core.get(job.id)!
+        XCTAssertEqual(parent.children?.count, 2)
+        XCTAssertEqual(lines("enumerations").count, 1)
+        let group = DispatchGroup()
+        for w in [w1, w2] {
+            group.enter()
+            DispatchQueue.global().async { _ = try? w.runOnce(); group.leave() }
+        }
+        group.wait()
+        let done = core.get(job.id)!
+        XCTAssertEqual(done.state, .done)
+        XCTAssertEqual(done.result?.status, .passed, done.result?.summary ?? "")
+        XCTAssertEqual(done.result?.passed, 8, "4 per shard from the fake")
+        XCTAssertEqual(lines("builds").count, 1, "the shards reuse the parent's build")
+        XCTAssertEqual(Set(done.result!.worker!.components(separatedBy: ", ")).count, 2, "both workers ran a shard")
+        let tests = lines("tests")
+        XCTAssertEqual(tests.count, 2)
+        XCTAssertTrue(tests.allSatisfy { $0.contains("-only-testing:FakeTests/") || $0.contains("-only-testing:FakeUITests/") })
+
+        // Durations were recorded (fake: A = 30s, B = 2s) and the next split puts A alone; the test list is cached.
+        let dd = paths.derived.appendingPathComponent(JobExecutor.derivedKey(job.request.build))
+        let durations = try JSONDecoder().decode([String: Double].self, from: Data(contentsOf: dd.appendingPathComponent("durations.json")))
+        XCTAssertEqual(durations["FakeTests/A"], 30)
+        let again = core.submit(req)
+        try w1.runOnce()
+        let shards = core.get(again.id)!.children!.compactMap { core.get($0)?.request.only }
+        XCTAssertTrue(shards.contains(["FakeTests/A"]), "\(shards)")
+        XCTAssertEqual(lines("enumerations").count, 1, "test list cached for an unchanged build")
+    }
 }

@@ -129,8 +129,85 @@ public final class BrokerCore {
             workers[workerId]?.job = nil
             workers[workerId]?.phase = "idle"
             persist(job)
+            finishParentIfDoneLocked(job)
             return true
         }
+    }
+
+    /// A worker built a sharded job and split its tests into `groups`: the job becomes a parent without a lease,
+    /// and one queued child per group goes ahead of other queued work. `partial` carries the parent's own
+    /// timings (build, lock wait) and artifacts. Returns the children.
+    public func split(jobId: String, workerId: String, groups: [[String]], partial: JobResult) -> [Job]? {
+        locked {
+            guard var parent = jobs[jobId], parent.state == .running, parent.lease?.worker == workerId, groups.count > 1 else { return nil }
+            let at = now()
+            var children: [Job] = []
+            for (i, group) in groups.enumerated() {
+                var req = parent.request
+                req.only = group
+                req.shards = nil
+                req.parent = parent.id
+                req.shardIndex = i + 1
+                req.priority = parent.request.priority + 100
+                req.label = "\(parent.request.label.map { $0 + " " } ?? "")[shard \(i + 1)/\(groups.count)]"
+                let child = Job(schema: simqSchemaVersion, id: "\(parent.id).\(i + 1)", seq: nextSeq, request: req, state: .queued,
+                                submittedAt: at, startedAt: nil, finishedAt: nil, attempts: 0, lease: nil,
+                                cancelRequested: parent.cancelRequested, result: nil,
+                                events: [JobEvent(at: at, what: "shard \(i + 1)/\(groups.count) of \(parent.id): \(group.count) class(es)")])
+                nextSeq += 1
+                persist(child)
+                children.append(child)
+            }
+            parent.lease = nil
+            parent.children = children.map(\.id)
+            parent.result = partial
+            parent.events.append(JobEvent(at: at, what: "split by \(workerId) into \(groups.count) shards"))
+            workers[workerId]?.job = nil
+            workers[workerId]?.phase = "idle"
+            persist(parent)
+            return children
+        }
+    }
+
+    /// When the last shard of a parent is done, folds the shards' results into the parent's.
+    private func finishParentIfDoneLocked(_ child: Job) {
+        guard let pid = child.request.parent, var parent = jobs[pid], parent.state == .running, let ids = parent.children else { return }
+        let shards = ids.compactMap { jobs[$0] }
+        guard shards.count == ids.count, shards.allSatisfy({ $0.state == .done }) else { return }
+        let results = shards.compactMap(\.result)
+        let at = now()
+        let partial = parent.result
+        let statuses = Set(results.map(\.status))
+        let status: ResultStatus = parent.cancelRequested ? .cancelled
+            : [.buildFailed, .error, .timeout, .failed, .cancelled].first(where: statuses.contains) ?? .passed
+        var r = JobResult(status: status, summary: "")
+        r.passed = results.reduce(0) { $0 + $1.passed }
+        r.failed = results.reduce(0) { $0 + $1.failed }
+        r.skipped = results.reduce(0) { $0 + $1.skipped }
+        r.failures = results.flatMap(\.failures)
+        r.buildErrors = results.flatMap(\.buildErrors)
+        r.buildSkipped = partial?.buildSkipped ?? false
+        r.sourceDrift = (partial?.sourceDrift ?? false) || results.contains { $0.sourceDrift }
+        r.builtFingerprint = partial?.builtFingerprint
+        r.worker = Set(results.compactMap(\.worker)).sorted().joined(separator: ", ")
+        r.device = Set(results.compactMap(\.device)).sorted().joined(separator: ", ")
+        r.timings = partial?.timings ?? Timings()
+        r.timings.test = results.compactMap(\.timings.test).max()  // shards run side by side: the slowest one counts
+        r.timings.total = parent.startedAt.map { at.timeIntervalSince($0) }
+        r.timings.queued = parent.startedAt.map { $0.timeIntervalSince(parent.submittedAt) }
+        r.artifacts = partial?.artifacts ?? [:]
+        for (i, shard) in shards.enumerated() {
+            for (k, v) in shard.result?.artifacts ?? [:] where k == "xcresult" || k == "testLog" { r.artifacts["\(k).\(i + 1)"] = v }
+        }
+        let counts = r.failed > 0 ? "\(r.failed) failed, \(r.passed) passed" : "\(r.passed) passed"
+        let odd = shards.filter { $0.result?.status != .passed && $0.result?.status != .failed }
+            .map { "shard \($0.request.shardIndex ?? 0): \($0.result?.status.rawValue ?? "?") — \($0.result?.summary ?? "")" }
+        r.summary = "\(counts) in \(shards.count) shards" + (odd.isEmpty ? "" : " (\(odd.joined(separator: "; ")))")
+        parent.state = .done
+        parent.finishedAt = at
+        parent.result = r
+        parent.events.append(JobEvent(at: at, what: "finished: \(status.rawValue) (all \(shards.count) shards done)"))
+        persist(parent)
     }
 
     /// A worker hit an infrastructure problem it could not heal: put the job back for another try.
@@ -163,6 +240,7 @@ public final class BrokerCore {
             job.events.append(JobEvent(at: at, what: "\(reason); re-queued"))
         }
         persist(job)
+        if job.state == .done { finishParentIfDoneLocked(job) }
     }
 
     /// Re-queues running jobs whose lease ran out (their worker died or hung). Returns their ids.
@@ -171,7 +249,7 @@ public final class BrokerCore {
         locked {
             let at = now()
             var reaped: [String] = []
-            for job in jobs.values where job.state == .running {
+            for job in jobs.values where job.state == .running && job.children == nil {
                 if let lease = job.lease, lease.expiresAt > at { continue }
                 requeueLocked(job, reason: "lease of \(job.lease?.worker ?? "?") expired")
                 reaped.append(job.id)
@@ -181,9 +259,20 @@ public final class BrokerCore {
     }
 
     public func cancel(_ id: String) -> Job? {
-        locked {
+        locked { cancelLocked(id) }
+    }
+
+    private func cancelLocked(_ id: String) -> Job? {
+        do {
             guard var job = jobs[id] else { return nil }
             let at = now()
+            if let children = job.children, job.state == .running {
+                job.cancelRequested = true
+                job.events.append(JobEvent(at: at, what: "cancel requested (all shards)"))
+                persist(job)
+                for c in children { _ = cancelLocked(c) }
+                return jobs[id]
+            }
             switch job.state {
             case .queued:
                 job.state = .done
@@ -198,7 +287,8 @@ public final class BrokerCore {
                 return job
             }
             persist(job)
-            return job
+            if job.state == .done { finishParentIfDoneLocked(job) }
+            return jobs[id]
         }
     }
 

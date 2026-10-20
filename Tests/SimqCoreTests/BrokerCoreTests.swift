@@ -146,6 +146,75 @@ final class BrokerCoreTests: XCTestCase {
         XCTAssertNotNil(core.get(keep.id))
     }
 
+    func testSplitRunsShardsFirstAndFoldsTheirResults() {
+        var req = request("Big")
+        req.shards = 2
+        let parent = core.submit(req)
+        let other = core.submit(request("Other"))
+        _ = core.claim(worker: worker("w1"))
+        var partial = JobResult(status: .passed, summary: "split")
+        partial.timings.build = 300
+        let children = core.split(jobId: parent.id, workerId: "w1", groups: [["T/A"], ["T/B", "T/C"]], partial: partial)!
+        XCTAssertEqual(children.map(\.request.only), [["T/A"], ["T/B", "T/C"]])
+        XCTAssertEqual(core.reap(), [], "a split parent has no lease to expire")
+        clock.advance(100)
+        XCTAssertEqual(core.reap(), [])
+        // Shards go ahead of work queued before them.
+        XCTAssertEqual(core.claim(worker: worker("w1"))?.id, children[0].id)
+        XCTAssertEqual(core.claim(worker: worker("w2"))?.id, children[1].id)
+        XCTAssertEqual(core.get(other.id)?.state, .queued)
+
+        var ok = JobResult(status: .passed, summary: "3 passed", passed: 3)
+        ok.timings.test = 40
+        core.report(jobId: children[0].id, workerId: "w1", result: ok)
+        XCTAssertEqual(core.get(parent.id)?.state, .running, "waits for every shard")
+        var bad = JobResult(status: .failed, summary: "1 failed", passed: 1, failed: 1,
+                            failures: [TestFailure(test: "T/B/x()", target: "T", message: "boom")])
+        bad.timings.test = 60
+        core.report(jobId: children[1].id, workerId: "w2", result: bad)
+        let done = core.get(parent.id)!
+        XCTAssertEqual(done.state, .done)
+        XCTAssertEqual(done.result?.status, .failed)
+        XCTAssertEqual(done.result?.passed, 4)
+        XCTAssertEqual(done.result?.failures.map(\.test), ["T/B/x()"])
+        XCTAssertEqual(done.result?.timings.build, 300)
+        XCTAssertEqual(done.result?.timings.test, 60, "shards run side by side")
+        XCTAssertTrue(done.result!.summary.contains("2 shards"), done.result!.summary)
+    }
+
+    func testCancellingAShardedJobCancelsItsShards() {
+        var req = request("Big")
+        req.shards = 3
+        let parent = core.submit(req)
+        _ = core.claim(worker: worker("w1"))
+        let children = core.split(jobId: parent.id, workerId: "w1", groups: [["A"], ["B"], ["C"]],
+                                  partial: JobResult(status: .passed, summary: ""))!
+        XCTAssertEqual(core.claim(worker: worker("w2"))?.id, children[0].id)
+        _ = core.cancel(parent.id)
+        XCTAssertEqual(core.get(children[1].id)?.result?.status, .cancelled)
+        XCTAssertEqual(core.heartbeat(jobId: children[0].id, workerId: "w2", phase: "testing"), .cancel)
+        core.report(jobId: children[0].id, workerId: "w2", result: JobResult(status: .cancelled, summary: "cancelled"))
+        XCTAssertEqual(core.get(parent.id)?.result?.status, .cancelled)
+    }
+
+    func testShardThatGivesUpFailsTheParentAsError() {
+        var req = request("Big")
+        req.shards = 2
+        let parent = core.submit(req)
+        _ = core.claim(worker: worker("w1"))
+        let children = core.split(jobId: parent.id, workerId: "w1", groups: [["A"], ["B"]], partial: JobResult(status: .passed, summary: ""))!
+        _ = core.claim(worker: worker("w1"))
+        core.report(jobId: children[0].id, workerId: "w1", result: JobResult(status: .passed, summary: "", passed: 2))
+        for n in 1...3 {
+            XCTAssertEqual(core.claim(worker: worker("d\(n)"))?.id, children[1].id)
+            clock.advance(31)
+            core.reap()
+        }
+        let p = core.get(parent.id)!
+        XCTAssertEqual(p.result?.status, .error)
+        XCTAssertTrue(p.result!.summary.contains("shard 2: error"), p.result!.summary)
+    }
+
     func testProtocolRoundTripOverSocket() throws {
         let server = SocketServer(path: paths.root.appendingPathComponent("s.sock").path) { [core] in core!.handle($0) }
         try server.start()

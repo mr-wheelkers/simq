@@ -78,6 +78,25 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(s.failures, [TestFailure(test: "T/Suite/testBad()", target: "T", message: "boom")])
     }
 
+    func testShardPlannerBalancesByDuration() {
+        let tests = ["T/A/a()", "T/A/b()", "T/B/a()", "T/C/a()", "T/D/a()", "UI/Login/a()", "UI/Login/b()"]
+        // History: Login is slow, A medium; B, C, D unknown → test count × median per-test time.
+        let groups = ShardPlanner.plan(tests: tests, shards: 2, durations: ["UI/Login": 100, "T/A": 20])
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertTrue(groups.contains(["UI/Login"]), "the slow class gets a shard of its own: \(groups)")
+        XCTAssertEqual(Set(groups.flatMap { $0 }), ["T/A", "T/B", "T/C", "T/D", "UI/Login"])
+        XCTAssertEqual(ShardPlanner.plan(tests: tests, shards: 10, durations: [:]).count, 5, "never more shards than classes")
+        XCTAssertEqual(ShardPlanner.plan(tests: ["T/A/a()"], shards: 3, durations: [:]), [["T/A"]])
+        XCTAssertEqual(ShardPlanner.classOf("Pkg/Suite/Nested/test()"), "Pkg/Suite")
+    }
+
+    func testEnumerationAndDurationsParsing() throws {
+        let e = #"{"errors":[],"values":[{"enabledTests":[{"identifier":"T/A/a()"},{"identifier":"T/B/b()"}],"disabledTests":[]}]}"#
+        XCTAssertEqual(try TestEnumeration.parse(Data(e.utf8)), ["T/A/a()", "T/B/b()"])
+        let t = #"{"testNodes":[{"nodeType":"Test Plan","children":[{"nodeType":"UI test bundle","name":"AppUITests","children":[{"nodeType":"Test Suite","name":"Login","children":[{"nodeType":"Test Case","durationInSeconds":3.5},{"nodeType":"Test Case","durationInSeconds":1.5}]}]}]}]}"#
+        XCTAssertEqual(try ShardPlanner.classDurations(fromTestResults: Data(t.utf8)), ["AppUITests/Login": 5])
+    }
+
     func testBuildErrors() {
         let log = "CompileSwift\n/a/B.swift:3:1: error: cannot find 'x' in scope\nwarning: meh\n/a/B.swift:3:1: error: cannot find 'x' in scope\nxcodebuild: error: Scheme Foo is not currently configured\n"
         XCTAssertEqual(buildErrors(fromLog: log), ["/a/B.swift:3:1: error: cannot find 'x' in scope", "xcodebuild: error: Scheme Foo is not currently configured"])

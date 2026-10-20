@@ -51,6 +51,8 @@ struct Client {
                           testTimeout: try a.int("test-timeout") ?? cfg.testTimeout ?? 600,
                           label: a.value("label") ?? ProcessInfo.processInfo.environment["SIMQ_LABEL"])
         req.snapshot = snapshot ? true : nil
+        let shards = try a.int("shards") ?? cfg.shards
+        if let shards, shards > 1 { req.shards = shards }
         return req
     }
 
@@ -93,6 +95,10 @@ struct Client {
                 let line: String
                 switch j.state {
                 case .queued: line = "queued" + (r.position.map { " (position \($0 + 1))" } ?? "") + (j.attempts > 0 ? ", retry \(j.attempts + 1)" : "")
+                case .running where j.children != nil:
+                    let shards = j.children ?? []
+                    let done = shards.filter { c in (try? broker.send(BrokerRequest(op: .get, id: c)))?.job?.state == .done }.count
+                    line = "running in \(shards.count) shards: \(done)/\(shards.count) done"
                 case .running: line = "running on \(j.lease?.worker ?? "?"): \(j.lease?.phase ?? "")"
                 case .done: line = ""
                 }
@@ -141,6 +147,9 @@ struct Client {
             for line in e.split(separator: "\n").suffix(15) { print("  \(line)") }
         }
         if let x = r.artifacts["xcresult"] { print("  xcresult: \(x)") }
+        for k in r.artifacts.keys.filter({ $0.hasPrefix("xcresult.") }).sorted(by: { $0.compare($1, options: .numeric) == .orderedAscending }) {
+            print("  xcresult (shard \(k.dropFirst("xcresult.".count))): \(r.artifacts[k]!)")
+        }
         if r.status != .passed { print("  logs: simq log \(job.id) [--build]") }
     }
 

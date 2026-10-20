@@ -105,6 +105,7 @@ public enum MiniTOML {
 ///     build_timeout = 3600
 ///     test_timeout = 600              # per test, handed to XCTest
 ///     snapshot = true                 # build sha + patch in simq's own checkout (warm across worktrees)
+///     shards = 2                      # split the run over up to 2 workers by test class
 public struct ProjectConfig: Sendable, Equatable {
     public var configFile: String?
     public var baseDir: String
@@ -124,6 +125,7 @@ public struct ProjectConfig: Sendable, Equatable {
     public var buildTimeout: Int?
     public var testTimeout: Int?
     public var snapshot = false
+    public var shards: Int?
 
     public static let fileName = ".simq.toml"
 
@@ -156,7 +158,7 @@ public struct ProjectConfig: Sendable, Equatable {
     mutating func apply(_ v: [String: MiniTOML.Value]) throws {
         let known: Set<String> = ["workdir", "project", "workspace", "scheme", "test_plan", "configuration", "generate",
                                   "build_args", "skip", "fingerprint", "device", "runtime", "timeout", "build_timeout",
-                                  "test_timeout", "snapshot"]
+                                  "test_timeout", "snapshot", "shards"]
         if let unknown = v.keys.first(where: { !known.contains($0) }) {
             throw MiniTOML.ParseError(line: 0, message: "unknown key \(unknown) in \(configFile ?? ProjectConfig.fileName)")
         }
@@ -178,6 +180,7 @@ public struct ProjectConfig: Sendable, Equatable {
         buildTimeout = v["build_timeout"]?.int ?? buildTimeout
         testTimeout = v["test_timeout"]?.int ?? testTimeout
         snapshot = v["snapshot"]?.bool ?? snapshot
+        shards = v["shards"]?.int ?? shards
     }
 
     mutating func autodetect() {
