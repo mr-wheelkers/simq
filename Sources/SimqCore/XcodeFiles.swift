@@ -140,25 +140,24 @@ public enum ShardPlanner {
         return groups.filter { !$0.isEmpty }.map { $0.sorted() }
     }
 
-    /// Seconds per `Target/Class` from `xcresulttool get test-results tests`.
+    /// Seconds per `Target/Class` from `xcresulttool get test-results tests`, keyed like the test list: by each
+    /// test case's identifier (`Class/test()`), not by suite names, which for Swift Testing are display names
+    /// ("Brief cards: evening preview") rather than the type the test list uses.
     public static func classDurations(fromTestResults data: Data) throws -> [String: Double] {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
         var out: [String: Double] = [:]
-        func sum(_ node: [String: Any]) -> Double {
-            if node["nodeType"] as? String == "Test Case" { return node["durationInSeconds"] as? Double ?? 0 }
-            return (node["children"] as? [[String: Any]] ?? []).reduce(0) { $0 + sum($1) }
-        }
-        func walk(_ node: [String: Any]) {
+        func walk(_ node: [String: Any], target: String?) {
             let type = node["nodeType"] as? String ?? ""
-            if type.hasSuffix("test bundle"), let target = node["name"] as? String {
-                for suite in node["children"] as? [[String: Any]] ?? [] where suite["nodeType"] as? String == "Test Suite" {
-                    if let name = suite["name"] as? String { out["\(target)/\(name)", default: 0] += sum(suite) }
-                }
+            let target = type.hasSuffix("test bundle") ? (node["name"] as? String) : target
+            if type == "Test Case" {
+                guard let target, let id = node["nodeIdentifier"] as? String ?? node["name"] as? String,
+                      let cls = id.split(separator: "/").first, id.contains("/") else { return }
+                out["\(target)/\(cls)", default: 0] += node["durationInSeconds"] as? Double ?? 0
                 return
             }
-            for c in node["children"] as? [[String: Any]] ?? [] { walk(c) }
+            for c in node["children"] as? [[String: Any]] ?? [] { walk(c, target: target) }
         }
-        for n in json["testNodes"] as? [[String: Any]] ?? [] { walk(n) }
+        for n in json["testNodes"] as? [[String: Any]] ?? [] { walk(n, target: nil) }
         return out
     }
 }
