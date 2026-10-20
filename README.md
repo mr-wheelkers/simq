@@ -1,5 +1,7 @@
 # simq
 
+[![CI](https://github.com/mr-wheelkers/simq/actions/workflows/ci.yml/badge.svg)](https://github.com/mr-wheelkers/simq/actions/workflows/ci.yml)
+
 A queue for iOS simulator tests. Any number of sessions (people, scripts, Claude Code agents) submit a test run;
 an always-on harness runs them one per simulator, with warm DerivedData, and hands back the result. Nobody runs a
 cold `xcodebuild build test` behind a lock any more, and nobody fights over a simulator.
