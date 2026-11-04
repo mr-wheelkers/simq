@@ -29,6 +29,10 @@ simq submit --wait            # from an iOS project: build if needed, test, prin
   2. `xcodebuild test-without-building -xctestrun …` on its own simulator, parallel testing off (parallelism comes
      from the pool), per-test timeouts on so a hanging test fails instead of hanging the run;
   3. `xcresulttool get test-results summary` → pass/fail counts, failing tests with messages, timings, artifact paths.
+- **Hang watchdogs**: xcodebuild (build or tests) that prints nothing for `idle_timeout` is killed as hung; default
+  max(900s, per-test allowance + 300s), so a single slow test can still run to its XCTest limit. Heartbeats carry
+  the time of the last output; the broker takes back a job that has been silent for the idle limit + 5 minutes even
+  if its worker still heart-beats, and gives up on a job after 2 attempts (`maxAttempts` in the pool config).
 - **Self-healing**: wall-clock timeouts for build and tests (the whole xcodebuild process group is killed); a run
   without results is retried once after rebooting the simulator; booting escalates reboot → erase → delete and
   re-clone from `simq-golden` (→ restart CoreSimulatorService, only if `allowSimulatorServiceRestart` is set, since
@@ -74,7 +78,11 @@ simq doctor [--fix]
 ```
 
 Exit codes of `submit --wait` / `wait`: 0 passed, 1 tests failed, 2 build failed, 3 timeout, 4 infrastructure
-error, 5 cancelled, 64 usage.
+error, 5 cancelled, 6 still running, 64 usage.
+
+`--wait`, `wait` and `log --follow` block for at most `--max-wait` seconds (default 540, `SIMQ_MAX_WAIT`; 0 = no
+limit). When that runs out they print `ID still running` and exit 6; the job carries on, `simq wait ID` picks it up.
+The default fits under an agent's 10-minute shell timeout, so a session never sits on simq for hours.
 
 ### `.simq.toml`
 
@@ -93,8 +101,9 @@ fingerprint = ["ios"]              # what counts as "the source changed" (defaul
 device = "iPhone 17"
 runtime = "26.5"
 timeout = 1800                     # test run wall clock, seconds
-build_timeout = 3600
+build_timeout = 1800
 test_timeout = 600                 # per test (XCTest rounds up to minutes)
+idle_timeout = 900                 # kill xcodebuild after this long without output (0 = off)
 shards = 2                         # split each run over up to 2 workers by test class
 ```
 
@@ -103,7 +112,7 @@ Generated projects (`generate`) should be git-ignored, or regenerating them chan
 ### Pool config
 
 `~/Library/Application Support/simq/config.json` (written by `install`; `simq config` prints it): `workers`,
-`model`, `runtime` (null = newest), `leaseSeconds` (30), `maxConcurrentBuilds` (1: builds of different projects take
+`model`, `runtime` (null = newest), `leaseSeconds` (30), `maxAttempts` (2), `maxConcurrentBuilds` (1: builds of different projects take
 turns too), `allowSimulatorServiceRestart` (false), `pruneResultDays` (7), `pruneDerivedDays` (14),
 `pruneIntervalHours` (6; the broker cleans up on its own, 0 = off), `diskWarnGB` (60; `simq doctor` warns above it),
 `xcodebuild`, `xcrun`. Restart the agents after editing

@@ -71,6 +71,9 @@ public struct JobRequest: Codable, Sendable, Equatable {
     public var buildTimeout: Int
     /// Per-test execution allowance handed to XCTest (a hanging test fails instead of hanging the run).
     public var testTimeout: Int?
+    /// Kill xcodebuild (build or tests) after this many seconds without output. nil = default (see `idleLimit`),
+    /// 0 = off.
+    public var idleTimeout: Int?
     public var label: String?
     /// Build a snapshot (sha + patch of the dirty tree, untracked files included) in a simq-owned checkout of the
     /// repository instead of the submitter's directory: one warm DerivedData for every worktree of a repository,
@@ -84,11 +87,18 @@ public struct JobRequest: Codable, Sendable, Equatable {
 
     public init(source: SourceRef, build: BuildSpec, device: DeviceSpec = DeviceSpec(), kind: TestKind = .all,
                 only: [String] = [], skip: [String] = [], priority: Int = 0, timeout: Int = 1800,
-                buildTimeout: Int = 3600, testTimeout: Int? = 600, label: String? = nil) {
+                buildTimeout: Int = 1800, testTimeout: Int? = 600, idleTimeout: Int? = nil, label: String? = nil) {
         self.schema = simqSchemaVersion
         self.source = source; self.build = build; self.device = device; self.kind = kind; self.only = only
         self.skip = skip; self.priority = priority; self.timeout = timeout; self.buildTimeout = buildTimeout
-        self.testTimeout = testTimeout; self.label = label
+        self.testTimeout = testTimeout; self.idleTimeout = idleTimeout; self.label = label
+    }
+
+    /// Seconds without output after which a command of this job counts as hung; nil = no limit. The default
+    /// leaves room for one test that runs to its XCTest allowance without printing.
+    public var idleLimit: Int? {
+        if let t = idleTimeout { return t > 0 ? t : nil }
+        return max(900, (testTimeout ?? 600) + 300)
     }
 }
 
@@ -121,6 +131,8 @@ public struct Lease: Codable, Sendable, Equatable {
     public var worker: String
     public var expiresAt: Date
     public var phase: String
+    /// When the worker's running command last printed (from its heartbeat); nil while no command runs.
+    public var lastOutputAt: Date? = nil
 }
 
 public struct TestFailure: Codable, Sendable, Equatable {

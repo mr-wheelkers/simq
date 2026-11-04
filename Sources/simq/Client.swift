@@ -47,8 +47,9 @@ struct Client {
                           device: DeviceSpec(model: a.value("device") ?? cfg.device, runtime: a.value("runtime") ?? cfg.runtime),
                           kind: kind, only: only, skip: skip, priority: try a.int("priority") ?? 0,
                           timeout: try a.int("timeout") ?? cfg.timeout ?? 1800,
-                          buildTimeout: try a.int("build-timeout") ?? cfg.buildTimeout ?? 3600,
+                          buildTimeout: try a.int("build-timeout") ?? cfg.buildTimeout ?? 1800,
                           testTimeout: try a.int("test-timeout") ?? cfg.testTimeout ?? 600,
+                          idleTimeout: try a.int("idle-timeout") ?? cfg.idleTimeout,
                           label: a.value("label") ?? ProcessInfo.processInfo.environment["SIMQ_LABEL"])
         req.snapshot = snapshot ? true : nil
         let shards = try a.int("shards") ?? cfg.shards
@@ -72,19 +73,39 @@ struct Client {
             if a.has("json") { print(String(decoding: try JSON.encoder.encode(job), as: UTF8.self)) } else { print(job.id) }
             return 0
         }
-        return try wait(for: job.id, json: a.has("json"), quiet: a.has("quiet"))
+        return try wait(for: job.id, json: a.has("json"), quiet: a.has("quiet"), maxWait: try maxWait(a))
+    }
+
+    /// How long `--wait` / `wait` / `log --follow` block before handing back (exit 6, the job keeps running).
+    /// Default 540s: under the 10-minute cap of an agent's foreground shell call, so nobody waits on simq for
+    /// hours. `--max-wait 0` (or SIMQ_MAX_WAIT=0) waits for as long as it takes.
+    func maxWait(_ a: Args) throws -> TimeInterval? {
+        let env = ProcessInfo.processInfo.environment["SIMQ_MAX_WAIT"].flatMap(Int.init)
+        let s = try a.int("max-wait") ?? env ?? 540
+        return s > 0 ? TimeInterval(s) : nil
     }
 
     func waitCommand(_ argv: [String]) throws -> Int32 {
         let a = try Args(argv, flags: ["json", "quiet"])
-        guard let id = a.positionals.first else { throw UsageError("usage: simq wait ID") }
-        return try wait(for: id, json: a.has("json"), quiet: a.has("quiet"))
+        guard let id = a.positionals.first else { throw UsageError("usage: simq wait ID [--max-wait SEC]") }
+        return try wait(for: id, json: a.has("json"), quiet: a.has("quiet"), maxWait: try maxWait(a))
+    }
+
+    /// Exit code when `maxWait` ran out before the job finished. The job is untouched; wait again.
+    static let stillRunning: Int32 = 6
+
+    static func idleNote(_ lease: Lease?) -> String {
+        guard let last = lease?.lastOutputAt else { return "" }
+        let s = Date().timeIntervalSince(last)
+        return s >= 60 ? " (no output for \(formatDuration(s)))" : ""
     }
 
     /// Polls the broker until the job is done, printing phase changes to stderr. Survives a broker restart.
-    func wait(for id: String, json: Bool, quiet: Bool) throws -> Int32 {
+    /// Gives up after `maxWait` with exit 6 and the job id, so a caller never blocks for longer than it chose.
+    func wait(for id: String, json: Bool, quiet: Bool, maxWait: TimeInterval?) throws -> Int32 {
         var last = ""
         var unreachableSince: Date?
+        let deadline = maxWait.map { Date().addingTimeInterval($0) }
         while true {
             let job: Job
             do {
@@ -99,7 +120,7 @@ struct Client {
                     let shards = j.children ?? []
                     let done = shards.filter { c in (try? broker.send(BrokerRequest(op: .get, id: c)))?.job?.state == .done }.count
                     line = "running in \(shards.count) shards: \(done)/\(shards.count) done"
-                case .running: line = "running on \(j.lease?.worker ?? "?"): \(j.lease?.phase ?? "")"
+                case .running: line = "running on \(j.lease?.worker ?? "?"): \(j.lease?.phase ?? "")" + Self.idleNote(j.lease)
                 case .done: line = ""
                 }
                 if !quiet && !line.isEmpty && line != last { err("simq: \(line)"); last = line }
@@ -108,12 +129,20 @@ struct Client {
             } catch {
                 if unreachableSince == nil { err("simq: broker unreachable (\(error)); still waiting"); unreachableSince = Date() }
                 if let s = unreachableSince, Date().timeIntervalSince(s) > 600 { throw UsageError("broker unreachable for 10 minutes") }
+                if let deadline, Date() >= deadline { throw UsageError("broker unreachable; \(id) may still be running (simq wait \(id))") }
                 sleep(2)
                 continue
             }
             if job.state == .done {
                 if json { print(String(decoding: try JSON.encoder.encode(job), as: UTF8.self)) } else { printResult(job) }
                 return job.result?.status.exitCode ?? 4
+            }
+            if let deadline, Date() >= deadline {
+                let where_ = job.state == .queued ? "queued" : "running (\(job.lease?.phase ?? "?"))" + Self.idleNote(job.lease)
+                err("simq: stopped waiting after \(formatDuration(maxWait)); \(job.id) is still \(where_) and keeps going")
+                err("simq: wait again with: simq wait \(job.id)   (or simq status \(job.id), simq cancel \(job.id))")
+                if json { print(String(decoding: try JSON.encoder.encode(job), as: UTF8.self)) } else { print("\(job.id) still \(job.state.rawValue)") }
+                return Self.stillRunning
             }
             usleep(700_000)
         }
@@ -188,7 +217,7 @@ struct Client {
         let active = jobs.filter { $0.state != .done }
         print("queue (\(active.count)):")
         for j in active {
-            let what = j.state == .running ? "running \(j.lease?.worker ?? "") \(j.lease?.phase ?? "")" : "queued"
+            let what = j.state == .running ? "running \(j.lease?.worker ?? "") \(j.lease?.phase ?? "")" + Self.idleNote(j.lease) : "queued"
             print("  \(j.id)  \(what)  \(j.request.build.scheme)\(j.request.label.map { "  [\($0)]" } ?? "")")
         }
         let done = jobs.filter { $0.state == .done }
@@ -220,6 +249,7 @@ struct Client {
             return 0
         }
         var offset: UInt64 = 0
+        let deadline = try maxWait(a).map { Date().addingTimeInterval($0) }
         while true {
             if let h = try? FileHandle(forReadingFrom: file) {
                 try? h.seek(toOffset: offset)
@@ -230,6 +260,10 @@ struct Client {
             }
             let state = (try? broker.send(BrokerRequest(op: .get, id: job.id)))?.job?.state
             if state == .done { return 0 }
+            if let deadline, Date() >= deadline {
+                err("simq: stopped following; \(job.id) is still running (simq log \(job.id) --follow to continue)")
+                return Self.stillRunning
+            }
             sleep(1)
         }
     }

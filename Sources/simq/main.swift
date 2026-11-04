@@ -6,15 +6,18 @@ let usage = """
 simq — a queue for iOS simulator tests
 
 Client:
-  simq submit [DIR] [--scheme S] [--only T]… [--skip T]… [--kind all|unit|ui] [--wait] [--json]
-              [--priority N] [--timeout SEC] [--test-timeout SEC] [--device MODEL] [--runtime VER] [--label TEXT]
+  simq submit [DIR] [--scheme S] [--only T]… [--skip T]… [--kind all|unit|ui] [--wait] [--max-wait SEC] [--json]
+              [--priority N] [--timeout SEC] [--build-timeout SEC] [--test-timeout SEC] [--idle-timeout SEC]
+              [--device MODEL] [--runtime VER] [--label TEXT]
       Queue the tests of the Xcode project in DIR (default: current directory; settings from .simq.toml).
       --only/--skip take xcodebuild test identifiers (Target, Target/Class, Target/Class/test).
       With --wait: block, print the result; exit 0 passed, 1 tests failed, 2 build failed, 3 timeout,
-      4 infrastructure error, 5 cancelled.
-  simq wait ID [--json]          wait for a job and print its result (same exit codes)
+      4 infrastructure error, 5 cancelled, 6 still running after --max-wait (default 540s; 0 = no limit;
+      the job keeps going: simq wait ID again).
+      --idle-timeout: kill xcodebuild after this long without output (default max(900, test-timeout+300); 0 = off).
+  simq wait ID [--json] [--max-wait SEC]   wait for a job and print its result (same exit codes)
   simq status [ID] [--json]      workers and queue, or one job
-  simq log ID [--build|--test] [--follow]
+  simq log ID [--build|--test] [--follow [--max-wait SEC]]
   simq cancel ID
   simq prune [--days N]          remove results older than N days (default 7) and unused DerivedData
   simq doctor [--fix]            check Xcode, runtimes, simulators, daemons
@@ -28,7 +31,7 @@ Daemons (run by launchd):
   simq broker
   simq worker N
 
-Environment: SIMQ_HOME (default ~/Library/Application Support/simq), SIMQ_SOCKET.
+Environment: SIMQ_HOME (default ~/Library/Application Support/simq), SIMQ_SOCKET, SIMQ_MAX_WAIT.
 """
 
 setvbuf(stdout, nil, _IOLBF, 0)

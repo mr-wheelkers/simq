@@ -83,6 +83,52 @@ final class BrokerCoreTests: XCTestCase {
         XCTAssertEqual(final.result?.status, .error)
     }
 
+    func testDefaultGivesUpAfterTwoAttempts() {
+        let c = clock!
+        let twice = BrokerCore(store: try! JobStore(paths: SimqPaths(root: tempDir())), leaseTTL: 30, now: { c.now })
+        let job = twice.submit(request())
+        for attempt in 1...2 {
+            XCTAssertEqual(twice.claim(worker: worker("w\(attempt)"))?.attempts, attempt)
+            clock.advance(31)
+            XCTAssertEqual(twice.reap(), [job.id])
+        }
+        XCTAssertEqual(twice.get(job.id)?.result?.status, .error)
+    }
+
+    func testSilentCommandIsTakenBackAfterItsIdleLimit() {
+        var req = request()
+        req.idleTimeout = 60
+        let job = core.submit(req)
+        XCTAssertEqual(core.claim(worker: worker("w1"))?.id, job.id)
+        // Busy but quiet for less than limit + grace: left alone, and the lease shows the silence.
+        XCTAssertEqual(core.heartbeat(jobId: job.id, workerId: "w1", phase: "testing", idleSeconds: 300), .ok)
+        XCTAssertEqual(core.reap(), [])
+        XCTAssertNotNil(core.get(job.id)?.lease?.lastOutputAt)
+        // Quiet for longer: the heartbeat goes on, but the job is taken back and the worker told so.
+        XCTAssertEqual(core.heartbeat(jobId: job.id, workerId: "w1", phase: "testing", idleSeconds: 60 + BrokerCore.idleGrace + 1), .ok)
+        XCTAssertEqual(core.reap(), [job.id])
+        XCTAssertEqual(core.get(job.id)?.state, .queued)
+        XCTAssertTrue(core.get(job.id)!.events.last!.what.contains("no output"))
+        XCTAssertEqual(core.heartbeat(jobId: job.id, workerId: "w1", phase: "testing"), .lost)
+        // No command running (lock wait, boot): never counted as silence.
+        XCTAssertEqual(core.claim(worker: worker("w2"))?.id, job.id)
+        XCTAssertEqual(core.heartbeat(jobId: job.id, workerId: "w2", phase: "waiting for build lock", idleSeconds: nil), .ok)
+        clock.advance(20)
+        XCTAssertEqual(core.reap(), [])
+    }
+
+    func testIdleLimitDefaults() {
+        var r = request()
+        r.testTimeout = 600
+        XCTAssertEqual(r.idleLimit, 900)
+        r.testTimeout = 1200
+        XCTAssertEqual(r.idleLimit, 1500, "room for one test running to its XCTest allowance")
+        r.idleTimeout = 120
+        XCTAssertEqual(r.idleLimit, 120)
+        r.idleTimeout = 0
+        XCTAssertNil(r.idleLimit)
+    }
+
     func testCancelQueuedAndRunning() {
         let queued = core.submit(request("Q"))
         let running = core.submit(request("R", priority: 1))

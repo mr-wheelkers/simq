@@ -133,6 +133,8 @@ public final class JobExecutor {
         if req.schema > simqSchemaVersion {
             return result(.error, "job schema \(req.schema) is newer than this worker's \(simqSchemaVersion)")
         }
+        let idle = req.idleLimit.map { TimeInterval($0) }
+        func silent(_ what: String) -> String { "\(what) printed nothing for \(formatDuration(idle)); killed as hung" }
 
         // The simulator first: the build's -destination is this device.
         onPhase("booting simulator")
@@ -239,7 +241,7 @@ public final class JobExecutor {
                 defer { globalLock.unlock() }
                 if let gen = req.build.generate {
                     onPhase("generating project")
-                    let g = runner.run("/bin/sh", ["-c", gen], cwd: req.build.workdir, log: buildLog, timeout: 600)
+                    let g = runner.run("/bin/sh", ["-c", gen], cwd: req.build.workdir, log: buildLog, timeout: 600, idleTimeout: idle)
                     timings.generate = g.duration
                     if g.cancelled { return result(.cancelled, "cancelled") }
                     if g.status != 0 || g.timedOut {
@@ -254,9 +256,10 @@ public final class JobExecutor {
                 let args = ["build-for-testing"] + containerArgs(req.build) +
                     ["-destination", "platform=iOS Simulator,id=\(device.udid)", "-derivedDataPath", dd.path] + req.build.buildArgs
                 let b = runner.run(config.xcodebuild, args, cwd: req.build.workdir, log: buildLog,
-                                   timeout: TimeInterval(req.buildTimeout))
+                                   timeout: TimeInterval(req.buildTimeout), idleTimeout: idle)
                 timings.build = (timings.build ?? 0) + b.duration
                 if b.cancelled { return result(.cancelled, "cancelled during build") }
+                if b.idleTimedOut { return result(.timeout, silent("build")) { $0.buildErrors = [tail(buildLog, lines: 15)] } }
                 if b.timedOut { return result(.timeout, "build timed out after \(formatDuration(Double(req.buildTimeout)))") }
                 let logText = (try? String(contentsOf: buildLog, encoding: .utf8)) ?? ""
                 let built = snapshotRoot == nil && fp != req.source.fingerprint
@@ -325,7 +328,8 @@ public final class JobExecutor {
             }
             try? FileManager.default.removeItem(at: bundle)
             onPhase("testing")
-            let t = runner.run(config.xcodebuild, testArgs, cwd: req.build.workdir, log: testLog, timeout: TimeInterval(req.timeout))
+            let t = runner.run(config.xcodebuild, testArgs, cwd: req.build.workdir, log: testLog, timeout: TimeInterval(req.timeout),
+                               idleTimeout: idle)
             timings.test = (timings.test ?? 0) + t.duration
             if t.cancelled {
                 sims.shutdown(index: index)
@@ -334,7 +338,7 @@ public final class JobExecutor {
             if t.timedOut {
                 simulatorNeedsHeal = true
                 let summary = readSummary(bundle)
-                return result(.timeout, "tests timed out after \(formatDuration(Double(req.timeout)))") { r in
+                return result(.timeout, t.idleTimedOut ? silent("the test run") : "tests timed out after \(formatDuration(Double(req.timeout)))") { r in
                     if let s = summary { r.passed = s.passed; r.failed = s.failed; r.failures = s.failures }
                     r.buildSkipped = buildSkipped; r.sourceDrift = drift; r.builtFingerprint = builtFingerprint
                 }
@@ -431,7 +435,7 @@ public final class JobExecutor {
                                                    "-destination", "platform=iOS Simulator,id=\(device.udid)",
                                                    "-enumerate-tests", "-test-enumeration-style", "flat",
                                                    "-test-enumeration-format", "json", "-test-enumeration-output-path", tmp.path] + filters,
-                               log: log, timeout: 600)
+                               log: log, timeout: 600, idleTimeout: 300)
             guard r.status == 0, rename(tmp.path, cache.path) == 0 else { return .failure(ShardProblem(description: "test enumeration failed (exit \(r.status))")) }
         }
         guard let data = try? Data(contentsOf: cache), let tests = try? TestEnumeration.parse(data) else {
@@ -574,7 +578,9 @@ public final class Worker {
             while true {
                 lock.lock(); let done = finished; let p = phase; lock.unlock()
                 if done { return }
-                if let r = try? link.send(BrokerRequest(op: .heartbeat, id: job.id, worker: info, phase: p)), r.ok {
+                var hb = BrokerRequest(op: .heartbeat, id: job.id, worker: info, phase: p)
+                hb.idleSeconds = runner.lastOutputAt.map { Date().timeIntervalSince($0) }
+                if let r = try? link.send(hb), r.ok {
                     switch r.heartbeat {
                     case .cancel?: runner.cancel()
                     case .lost?:

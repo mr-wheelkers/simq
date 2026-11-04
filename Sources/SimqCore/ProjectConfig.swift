@@ -102,8 +102,9 @@ public enum MiniTOML {
 ///     device = "iPhone 17"
 ///     runtime = "26.5"
 ///     timeout = 1800                  # test run wall clock, seconds
-///     build_timeout = 3600
+///     build_timeout = 1800
 ///     test_timeout = 600              # per test, handed to XCTest
+///     idle_timeout = 900              # kill xcodebuild after this long without output (0 = off)
 ///     snapshot = true                 # build sha + patch in simq's own checkout (warm across worktrees)
 ///     shards = 2                      # split the run over up to 2 workers by test class
 public struct ProjectConfig: Sendable, Equatable {
@@ -124,6 +125,7 @@ public struct ProjectConfig: Sendable, Equatable {
     public var timeout: Int?
     public var buildTimeout: Int?
     public var testTimeout: Int?
+    public var idleTimeout: Int?
     public var snapshot = false
     public var shards: Int?
 
@@ -158,7 +160,7 @@ public struct ProjectConfig: Sendable, Equatable {
     mutating func apply(_ v: [String: MiniTOML.Value]) throws {
         let known: Set<String> = ["workdir", "project", "workspace", "scheme", "test_plan", "configuration", "generate",
                                   "build_args", "skip", "fingerprint", "device", "runtime", "timeout", "build_timeout",
-                                  "test_timeout", "snapshot", "shards"]
+                                  "test_timeout", "idle_timeout", "snapshot", "shards"]
         if let unknown = v.keys.first(where: { !known.contains($0) }) {
             throw MiniTOML.ParseError(line: 0, message: "unknown key \(unknown) in \(configFile ?? ProjectConfig.fileName)")
         }
@@ -179,6 +181,7 @@ public struct ProjectConfig: Sendable, Equatable {
         timeout = v["timeout"]?.int ?? timeout
         buildTimeout = v["build_timeout"]?.int ?? buildTimeout
         testTimeout = v["test_timeout"]?.int ?? testTimeout
+        idleTimeout = v["idle_timeout"]?.int ?? idleTimeout
         snapshot = v["snapshot"]?.bool ?? snapshot
         shards = v["shards"]?.int ?? shards
     }

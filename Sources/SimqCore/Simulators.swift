@@ -138,6 +138,8 @@ public struct PoolConfig: Codable, Sendable, Equatable {
     public var runtime: String?
     /// Lease length; workers heartbeat every third of it.
     public var leaseSeconds: Int = 30
+    /// Attempts per job before the broker gives up (lost workers, hung commands).
+    public var maxAttempts: Int = 2
     /// Builds of different projects at the same time (each project is always one at a time).
     public var maxConcurrentBuilds: Int = 1
     /// Allows the last healing step: killing CoreSimulatorService, which also disturbs simulators simq does not own.
@@ -169,6 +171,7 @@ public struct PoolConfig: Codable, Sendable, Equatable {
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? d.model
         runtime = try c.decodeIfPresent(String.self, forKey: .runtime)
         leaseSeconds = try c.decodeIfPresent(Int.self, forKey: .leaseSeconds) ?? d.leaseSeconds
+        maxAttempts = try c.decodeIfPresent(Int.self, forKey: .maxAttempts) ?? d.maxAttempts
         maxConcurrentBuilds = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentBuilds) ?? d.maxConcurrentBuilds
         allowSimulatorServiceRestart = try c.decodeIfPresent(Bool.self, forKey: .allowSimulatorServiceRestart) ?? d.allowSimulatorServiceRestart
         pruneResultDays = try c.decodeIfPresent(Int.self, forKey: .pruneResultDays) ?? d.pruneResultDays

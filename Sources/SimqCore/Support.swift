@@ -71,6 +71,8 @@ public struct CommandResult: Sendable {
     public var cancelled: Bool
     public var duration: TimeInterval
     public var output: String
+    /// Killed because it printed nothing for `idleTimeout` seconds (`timedOut` is set too).
+    public var idleTimedOut: Bool = false
 }
 
 /// Runs commands in their own process group, so a timeout or cancel kills xcodebuild and everything it spawned.
@@ -80,7 +82,15 @@ public final class CommandRunner: @unchecked Sendable {
     private let lock = NSLock()
     private var currentPgid: pid_t = 0
     private var cancelFlag = false
+    private var lastOutput: Date?
     public var pidFile: URL?
+
+    /// When the running command last printed something (or started); nil when nothing runs. Heartbeats carry it,
+    /// so the broker can tell a hung command from a busy one.
+    public var lastOutputAt: Date? {
+        lock.lock(); defer { lock.unlock() }
+        return lastOutput
+    }
 
     public init(pidFile: URL? = nil) { self.pidFile = pidFile }
 
@@ -118,7 +128,8 @@ public final class CommandRunner: @unchecked Sendable {
 
     @discardableResult
     public func run(_ executable: String, _ args: [String], cwd: String? = nil, env: [String: String]? = nil,
-                    log: URL? = nil, capture: Bool = false, timeout: TimeInterval? = nil) -> CommandResult {
+                    log: URL? = nil, capture: Bool = false, timeout: TimeInterval? = nil,
+                    idleTimeout: TimeInterval? = nil) -> CommandResult {
         let start = Date()
         var logHandle: FileHandle?
         if let log {
@@ -184,6 +195,7 @@ public final class CommandRunner: @unchecked Sendable {
             return CommandResult(status: 127, timedOut: false, cancelled: false, duration: 0, output: msg)
         }
         currentPgid = pid
+        lastOutput = Date()
         if let pidFile { try? "\(pid)\n".write(to: pidFile, atomically: true, encoding: .utf8) }
         lock.unlock()
 
@@ -196,6 +208,7 @@ public final class CommandRunner: @unchecked Sendable {
                 if n < 0 && errno == EINTR { continue }
                 if n <= 0 { break }
                 let chunk = Data(buf[0..<n])
+                self.lock.lock(); self.lastOutput = Date(); self.lock.unlock()
                 logHandle?.write(chunk)
                 if capture { captured.append(chunk) }
             }
@@ -204,17 +217,26 @@ public final class CommandRunner: @unchecked Sendable {
 
         var status: Int32 = 0
         var timedOut = false
+        var idleTimedOut = false
         let deadline = timeout.map { Date().addingTimeInterval($0) }
+        let idleLimit = idleTimeout.flatMap { $0 > 0 ? $0 : nil }
+        let polling = deadline != nil || idleLimit != nil
         while true {
-            let w = waitpid(pid, &status, deadline == nil ? 0 : WNOHANG)
+            let w = waitpid(pid, &status, polling ? WNOHANG : 0)
             if w == pid { break }
             if w < 0 && errno != EINTR { break }
-            if let deadline, !timedOut, Date() >= deadline {
+            if !timedOut, let deadline, Date() >= deadline {
                 timedOut = true
                 logHandle?.write("\nsimq: timed out after \(Int(timeout!))s, killing process group \(pid)\n".data(using: .utf8)!)
                 killGroup(pid)
+            } else if !timedOut, let idleLimit, let last = lastOutputAt, Date().timeIntervalSince(last) >= idleLimit {
+                // Wedged, not slow: xcodebuild that stopped printing rarely starts again.
+                timedOut = true
+                idleTimedOut = true
+                logHandle?.write("\nsimq: no output for \(Int(idleLimit))s, killing process group \(pid)\n".data(using: .utf8)!)
+                killGroup(pid)
             }
-            if deadline != nil { usleep(100_000) }
+            if polling { usleep(100_000) }
         }
         // Grandchildren may keep the pipe open; do not wait on them forever.
         if readDone.wait(timeout: .now() + 10) == .timedOut { kill(-pid, SIGKILL); _ = readDone.wait(timeout: .now() + 2) }
@@ -222,12 +244,14 @@ public final class CommandRunner: @unchecked Sendable {
 
         lock.lock()
         currentPgid = 0
+        lastOutput = nil
         let cancelled = cancelFlag
         lock.unlock()
         if let pidFile { try? FileManager.default.removeItem(at: pidFile) }
         let exit: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
         return CommandResult(status: exit, timedOut: timedOut, cancelled: cancelled,
-                             duration: Date().timeIntervalSince(start), output: String(decoding: captured, as: UTF8.self))
+                             duration: Date().timeIntervalSince(start), output: String(decoding: captured, as: UTF8.self),
+                             idleTimedOut: idleTimedOut)
     }
 }
 
