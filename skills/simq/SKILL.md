@@ -32,9 +32,16 @@ stdout, and its exit code is the result:
 | 3 | timeout (a test or the run hung) | `simq log ID`; look for the test that never finished |
 | 4 | infrastructure error (simulator, xcodebuild crash) | retry once; if it repeats, `simq doctor` and tell the user |
 | 5 | cancelled | someone ran `simq cancel` |
+| 6 | still running: `--wait` handed back after `--max-wait` (default 540s) | `simq wait ID` (the id is on stdout) — the job kept going |
 
-A full run can take minutes. Run it with a generous Bash timeout (e.g. 1800000 ms) or in the background and wait
-for it; do not poll in a loop yourself — `--wait` already blocks until the result is in.
+Run `simq submit --wait` in the **foreground** with a Bash timeout of 600000 ms. It never blocks longer than
+`--max-wait` (default 540s, under that timeout): if the job is not done by then it prints `ID still running` and
+exits 6, and `simq wait ID` picks it up again (same exit codes). Repeat while it exits 6. Do not run it in the
+background, do not pass `--max-wait 0`, and do not poll in a loop of your own.
+
+Hung runs end on their own: xcodebuild that prints nothing for `idle_timeout` (default 15 min, or the per-test
+allowance + 5 min) is killed and the job finishes as a timeout (exit 3, "printed nothing for …"). `simq status ID`
+shows "no output for …" while a run is quiet.
 
 ## Run less
 
@@ -55,7 +62,7 @@ workers and returns one merged result; it only pays off when at least two worker
 (Swift Testing: `Target/Suite/test()`). They repeat and accept comma lists.
 
 Other options: `--scheme S`, `--test-plan P`, `--device "iPhone 17"`, `--runtime 26.5`, `--timeout SEC` (whole
-test run), `--test-timeout SEC` (per test), `--priority N` (higher first; leave it alone unless the user asks),
+test run), `--test-timeout SEC` (per test), `--idle-timeout SEC` (no output → killed; 0 = off), `--priority N` (higher first; leave it alone unless the user asks),
 `--label TEXT` (shown in `simq status`; e.g. your branch or task), `--json` (the whole job and result as JSON).
 
 ## Reading results
@@ -86,6 +93,7 @@ generate = "xcodegen"                    # run before building when the source c
 build_args = ["-skipPackagePluginValidation", "-skipMacroValidation"]
 skip = ["AppUITests/SlowTests"]          # skipped unless --only is given
 test_timeout = 600
+idle_timeout = 900                       # kill xcodebuild after this long without output
 ```
 
 `simq submit --dry-run` prints the resolved job without queueing it.

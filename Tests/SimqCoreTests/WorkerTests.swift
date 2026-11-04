@@ -27,12 +27,13 @@ final class WorkerTests: XCTestCase {
         try Worker(index: n, paths: paths, config: config, sims: FakeSimulators(), link: DirectLink(core))
     }
 
-    func submit(only: [String] = [], kind: TestKind = .all, timeout: Int = 60) -> Job {
+    func submit(only: [String] = [], kind: TestKind = .all, timeout: Int = 60, idleTimeout: Int? = nil) -> Job {
         let src = Fingerprint.compute(dir: project.path)
         var req = JobRequest(source: SourceRef(path: project.path, fingerprint: src.fingerprint, dirty: false),
                              build: BuildSpec(workdir: project.path, project: "Fake.xcodeproj", scheme: "Fake"),
                              kind: kind, only: only, timeout: timeout)
         req.testTimeout = 60
+        req.idleTimeout = idleTimeout
         return core.submit(req)
     }
 
@@ -113,6 +114,18 @@ final class WorkerTests: XCTestCase {
         try w.runOnce()
         XCTAssertLessThan(Date().timeIntervalSince(start), 15)
         XCTAssertEqual(core.get(job.id)!.result!.status, .timeout)
+    }
+
+    func testSilentRunIsKilledByTheIdleWatchdogLongBeforeItsTimeout() throws {
+        let w = try makeWorker()
+        set("test-mode", "hang")
+        let job = submit(timeout: 600, idleTimeout: 2)
+        let start = Date()
+        try w.runOnce()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 15)
+        let r = core.get(job.id)!.result!
+        XCTAssertEqual(r.status, .timeout)
+        XCTAssertTrue(r.summary.contains("printed nothing"), r.summary)
     }
 
     func testRunWithoutResultsIsRetriedOnceThenError() throws {

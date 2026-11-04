@@ -21,7 +21,7 @@ public final class BrokerCore {
     private var nextSeq = 1
     private var workers: [String: WorkerInfo] = [:]
 
-    public init(store: JobStore, leaseTTL: TimeInterval = 30, maxAttempts: Int = 3, now: @escaping () -> Date = Date.init) {
+    public init(store: JobStore, leaseTTL: TimeInterval = 30, maxAttempts: Int = 2, now: @escaping () -> Date = Date.init) {
         self.store = store
         self.leaseTTL = leaseTTL
         self.maxAttempts = maxAttempts
@@ -99,13 +99,14 @@ public final class BrokerCore {
         }
     }
 
-    public func heartbeat(jobId: String, workerId: String, phase: String) -> HeartbeatReply {
+    public func heartbeat(jobId: String, workerId: String, phase: String, idleSeconds: Double? = nil) -> HeartbeatReply {
         locked {
             let at = now()
             workers[workerId]?.lastSeen = at
             guard var job = jobs[jobId], job.state == .running, job.lease?.worker == workerId else { return .lost }
             if job.lease?.phase != phase { job.events.append(JobEvent(at: at, what: phase)) }
-            job.lease = Lease(worker: workerId, expiresAt: at.addingTimeInterval(leaseTTL), phase: phase)
+            job.lease = Lease(worker: workerId, expiresAt: at.addingTimeInterval(leaseTTL), phase: phase,
+                              lastOutputAt: idleSeconds.map { at.addingTimeInterval(-$0) })
             workers[workerId]?.job = jobId
             workers[workerId]?.phase = phase
             persist(job)
@@ -245,14 +246,26 @@ public final class BrokerCore {
         if job.state == .done { finishParentIfDoneLocked(job) }
     }
 
-    /// Re-queues running jobs whose lease ran out (their worker died or hung). Returns their ids.
+    /// How long past a job's idle limit the broker waits before taking the job away itself: the worker's own
+    /// idle kill normally fires first; this catches a worker whose heartbeat lives on while its command is stuck.
+    public static let idleGrace: TimeInterval = 300
+
+    /// Re-queues running jobs whose lease ran out (their worker died) or whose command has printed nothing for
+    /// longer than the job's idle limit plus `idleGrace` (hung). Returns their ids.
     @discardableResult
     public func reap() -> [String] {
         locked {
             let at = now()
             var reaped: [String] = []
             for job in jobs.values where job.state == .running && job.children == nil {
-                if let lease = job.lease, lease.expiresAt > at { continue }
+                if let lease = job.lease, lease.expiresAt > at {
+                    guard let last = lease.lastOutputAt, let limit = job.request.idleLimit,
+                          at.timeIntervalSince(last) > Double(limit) + Self.idleGrace else { continue }
+                    // The next heartbeat answers `lost`, so the worker kills the command and drops the job.
+                    requeueLocked(job, reason: "no output on \(lease.worker) for \(formatDuration(at.timeIntervalSince(last)))")
+                    reaped.append(job.id)
+                    continue
+                }
                 requeueLocked(job, reason: "lease of \(job.lease?.worker ?? "?") expired")
                 reaped.append(job.id)
             }

@@ -146,6 +146,19 @@ final class DaemonTests: XCTestCase {
         XCTAssertTrue(json.out.contains("\"workers\""))
     }
 
+    func testWaitHandsBackAfterMaxWaitAndTheJobKeepsRunning() throws {
+        try start("broker", ["broker"]); try waitForBroker()
+        try start("worker1", ["worker", "1"])
+        set("test-seconds", "6")
+        let start = Date()
+        let r = try client(["submit", project.path, "--wait", "--max-wait", "2"])
+        XCTAssertEqual(r.status, 6, r.out)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        let id = String(r.out.split(separator: " ").first ?? "")
+        XCTAssertNotEqual(try job(id).state, .done)
+        XCTAssertEqual(try client(["wait", id, "--max-wait", "60"]).status, 0, "waiting again picks up the result")
+    }
+
     func testShardedSubmitWaitReportsTheFailingShard() throws {
         try start("broker", ["broker"]); try waitForBroker()
         try start("worker1", ["worker", "1"])
