@@ -164,4 +164,4 @@ Planned work is tracked in [GitHub issues](https://github.com/mr-wheelkers/simq/
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Apache-2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
