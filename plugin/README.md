@@ -23,5 +23,5 @@ simq itself (the Swift source, the install script and the tests) is in the rest 
 
 ## License
 
-Copyright Sviatoslav Kolesnyk. Licensed under the Apache License 2.0 ([LICENSE](LICENSE)). simq was created by
-Sviatoslav Kolesnyk; copies and derived works must keep this notice and mark what they changed.
+simq was created by Sviatoslav Kolesnyk and is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). Copies
+and derived works must keep the notice in [NOTICE.md](NOTICE.md) and mark what they changed.
