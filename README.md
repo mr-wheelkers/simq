@@ -89,8 +89,8 @@ simq runs its author's own iOS work on one Mac, driven by several agent sessions
 Multi-machine is not built, but the seams are: jobs carry repo, commit and a patch of the dirty tree, workers
 advertise what they can run, and results are self-contained, versioned JSON.
 
-Planned work is tracked in [GitHub issues](https://github.com/mr-wheelkers/simq/issues) and the
-[simq roadmap](https://github.com/users/mr-wheelkers/projects/4) project.
+Planned work and known problems are tracked in [GitHub issues](https://github.com/mr-wheelkers/simq/issues);
+report problems and ideas there.
 
 ## License
 
