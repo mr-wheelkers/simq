@@ -6,8 +6,9 @@ As a Claude Code plugin:
 
 1. `/plugin marketplace add mr-wheelkers/simq`
 2. `/plugin install simq@simq`
-3. `/simq-setup`. It checks the toolchain, says what it will install and asks before going ahead, then runs the
-   install script below and reports what `simq doctor` says.
+3. `/simq-setup`. It checks the toolchain, says what it will install and asks before going ahead, then checks out
+   simq's source at the release matching the plugin's version (into `~/Library/Caches/simq/src`), runs the install
+   script below from there and reports what `simq doctor` says.
 
 The plugin brings the `simq` skill, which tells the agent when and how to submit and how to read results,
 `/simq-status`, and `/simq-setup` (install, update, `doctor`, `uninstall`).
