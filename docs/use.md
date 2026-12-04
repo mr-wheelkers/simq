@@ -56,8 +56,33 @@ Of `submit --wait` and `wait`:
 | `pruneIntervalHours` | 6 | the broker cleans up on its own; 0 is off |
 | `diskWarnGB` | 60 | `simq doctor` warns above it |
 | `xcodebuild`, `xcrun` | | the tools to run |
+| `pools` | [] | more pools beside the main one, below |
 
 Restart the agents after editing (`scripts/install.sh` again).
+
+## Apple Watch and other pools
+
+`workers` × `model` is the main pool. `pools` adds more, each with its own simulators, for example Apple Watch beside
+iPhone:
+
+```bash
+scripts/install.sh --pool "watch:Apple Watch Series 11 (46mm):1"   # NAME:MODEL[:WORKERS]
+scripts/install.sh --pool "watch:0"                                # remove it
+```
+
+which writes
+
+```json
+"pools": [{ "name": "watch", "model": "Apple Watch Series 11 (46mm)", "workers": 1 }]
+```
+
+A pool's workers are numbered after the main pool's (`dev.simq.worker.3`, …) and its simulators are named
+`simq-<name>-N`, cloned from `simq-<name>-golden`. Each pool runs the newest installed runtime that can create its
+model, or `runtime` when set. An iPad pool works the same way (`--pool "ipad:iPad Air 11-inch (M3):1"`).
+
+A job only goes to a worker of its platform: watchOS jobs to watch pools, every other job to iOS pools. The platform
+comes from the project ([`platform`](projects.md#platform)). Among workers of one platform, `device` and `runtime` in
+`.simq.toml` pick the pool.
 
 ## Home
 

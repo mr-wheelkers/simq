@@ -36,6 +36,8 @@ in [docs/](docs/)).
   order and never fight over a device.
 - **Sharding.** `--shards N` deals the test classes over N workers, slowest first, using durations from earlier
   runs, and merges the results into one.
+- **iPhone, iPad and Apple Watch.** Extra pools run other devices beside the main one; a watchOS project's
+  tests go to a watch pool on their own.
 - **Only `simq-*` simulators** are ever booted, erased, cloned or deleted.
 
 ### Survives hangs and crashes
@@ -73,8 +75,9 @@ Ask the agent in plain words; the skill steers it to simq:
 All of it is on [mr-wheelkers.github.io/simq](https://mr-wheelkers.github.io/simq/docs/), and in [docs/](docs/):
 
 - [Install](docs/install.md): the plugin, the install script, what it sets up, updating, uninstalling.
-- [Use](docs/use.md): the CLI, exit codes, the pool's `config.json`, where simq keeps its files.
-- [Projects](docs/projects.md): `.simq.toml`, generated projects, snapshot mode.
+- [Use](docs/use.md): the CLI, exit codes, the pool's `config.json`, Apple Watch and other pools, where simq keeps
+  its files.
+- [Projects](docs/projects.md): `.simq.toml`, the platform, generated projects, snapshot mode.
 - [How it works](docs/how-it-works.md): broker and workers, the build fingerprint, self-healing, sharding, design
   notes.
 - [Benchmarks](docs/benchmarks.md): build and test times with and without simq.
