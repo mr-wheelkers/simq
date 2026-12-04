@@ -58,7 +58,8 @@ Needs Xcode (tested with 26.6) and at least one iOS simulator runtime. In Claude
 
 1. `/plugin marketplace add mr-wheelkers/simq`
 2. `/plugin install simq@simq`
-3. `/simq-setup`, which builds simq, installs the broker and workers as launchd agents and runs `simq doctor`.
+3. `/simq-setup`, which builds simq from the matching release, installs the broker and workers as launchd agents
+   and runs `simq doctor`.
 
 Without Claude Code, run `scripts/install.sh` from a checkout. Options, updating and uninstalling are in
 [Install](docs/install.md).

@@ -20,9 +20,9 @@ jobs:
 
       - name: Tag matches the plugin version
         run: |
-          want="v$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
+          want="v$(python3 -c 'import json; print(json.load(open("plugin/.claude-plugin/plugin.json"))["version"])')"
           if [ "$GITHUB_REF_NAME" != "$want" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match .claude-plugin/plugin.json version ($want)"
+            echo "::error::tag $GITHUB_REF_NAME does not match plugin/.claude-plugin/plugin.json version ($want)"
             exit 1
           fi
 
