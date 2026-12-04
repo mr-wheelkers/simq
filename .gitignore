@@ -3,3 +3,4 @@
 .swiftpm/
 Fixtures/*/build/
 Fixtures/*/*.xcodeproj
+.DS_Store

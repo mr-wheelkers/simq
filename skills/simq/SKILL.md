@@ -1,13 +1,17 @@
 ---
 name: simq
-description: Run iOS simulator tests (xcodebuild test, XCTest, XCUITest) through simq, the queued test harness, instead of calling xcodebuild yourself. Use whenever you need to build-and-test an iOS app on a simulator, check whether iOS tests pass, or run a subset of iOS tests — submit a job, wait, read the result.
+description: Run iOS and watchOS simulator tests (xcodebuild test, XCTest, XCUITest) through simq, the queued test harness, instead of calling xcodebuild yourself. Use whenever you need to build-and-test an iPhone, iPad or Apple Watch app on a simulator, check whether its tests pass, or run a subset of them — submit a job, wait, read the result.
 ---
 
-# Running iOS tests through simq
+# Running iOS and watchOS tests through simq
 
 simq is an always-on harness on this Mac: a broker holds a queue, workers (one per simulator `simq-1`, `simq-2`, …)
 build with warm DerivedData and run the tests. Many sessions can submit at once; they are served in order, never
 fight over a simulator, and an unchanged tree skips the build entirely.
+
+A watchOS project's tests run on a watch pool (simulators `simq-watch-N`) by themselves: simq tells from the
+project, or `platform = "watchOS"` in `.simq.toml`. If `simq status` lists no watchOS worker, the user can add one
+with `/simq-setup --pool "watch:Apple Watch Series 11 (46mm):1"`.
 
 **Do not run `xcodebuild test` / `build test` yourself, and do not boot or erase simulators for testing** when simq
 is installed — submit to simq instead. Check with `simq doctor` (or `/simq-status`); if `simq` is not found, tell the

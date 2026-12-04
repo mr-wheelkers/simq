@@ -43,8 +43,14 @@ struct Client {
         let only = a.list("only")
         // Default skips from .simq.toml apply only when the caller did not pick tests.
         let skip = a.list("skip") + (only.isEmpty ? cfg.skip : [])
+        let device = a.value("device") ?? cfg.device
+        var platform = cfg.inferredPlatform(device: device)
+        if let p = a.value("platform") {
+            guard let norm = ProjectConfig.normalizePlatform(p) else { throw UsageError("--platform is iOS or watchOS") }
+            platform = norm
+        }
         var req = JobRequest(source: source, build: spec,
-                          device: DeviceSpec(model: a.value("device") ?? cfg.device, runtime: a.value("runtime") ?? cfg.runtime),
+                          device: DeviceSpec(model: device, runtime: a.value("runtime") ?? cfg.runtime, platform: platform),
                           kind: kind, only: only, skip: skip, priority: try a.int("priority") ?? 0,
                           timeout: try a.int("timeout") ?? cfg.timeout ?? 1800,
                           buildTimeout: try a.int("build-timeout") ?? cfg.buildTimeout ?? 3600,
@@ -182,7 +188,7 @@ struct Client {
         for w in workers {
             let age = Int(Date().timeIntervalSince(w.lastSeen))
             let stale = age > 60 ? "  (last seen \(age)s ago)" : ""
-            print("  \(w.id)  \(w.simulator ?? "")  \(w.capabilities.model) iOS \(w.capabilities.runtime)  \(w.job.map { "\($0): \(w.phase ?? "")" } ?? (w.phase ?? "idle"))\(stale)")
+            print("  \(w.id)  \(w.simulator ?? "")  \(w.capabilities.model) \(w.capabilities.platform ?? "iOS") \(w.capabilities.runtime)  \(w.job.map { "\($0): \(w.phase ?? "")" } ?? (w.phase ?? "idle"))\(stale)")
         }
         let jobs = r.jobs ?? []
         let active = jobs.filter { $0.state != .done }

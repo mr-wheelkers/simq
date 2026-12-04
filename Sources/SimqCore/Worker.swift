@@ -2,15 +2,21 @@ import Foundation
 
 /// What a worker needs from simulators; the real one is `SimPool`, tests use `FakeSimulators`.
 public protocol SimulatorProvider: AnyObject {
-    func describe() throws -> (model: String, runtime: String)
+    /// The model, runtime version and platform of worker `index`'s simulator.
+    func describe(index: Int) throws -> (model: String, runtime: String, platform: String)
+    /// The name of worker `index`'s simulator.
+    func simulatorName(index: Int) -> String
     func bootHealthy(index: Int, startLevel: Int) throws -> (SimDevice, [String])
     func shutdown(index: Int)
 }
 
 extension SimPool: SimulatorProvider {
-    public func describe() throws -> (model: String, runtime: String) {
-        (config.model, try resolveRuntime().version)
+    public func describe(index: Int) throws -> (model: String, runtime: String, platform: String) {
+        let slot = config.slot(index)
+        let r = try resolveRuntime(slot)
+        return (slot.model, r.version, r.platform)
     }
+    public func simulatorName(index: Int) -> String { config.slot(index).simulatorName }
     public func shutdown(index: Int) {
         if let d = try? device(for: index) { simctl.shutdown(d) }
     }
@@ -18,10 +24,16 @@ extension SimPool: SimulatorProvider {
 
 /// No simulators at all: for tests that run a fake xcodebuild (`SIMQ_FAKE_SIMULATORS=1`).
 public final class FakeSimulators: SimulatorProvider {
-    public init() {}
-    public func describe() throws -> (model: String, runtime: String) { ("iPhone 17", "26.5") }
+    public let config: PoolConfig
+    public init(config: PoolConfig = PoolConfig()) { self.config = config }
+    public func describe(index: Int) throws -> (model: String, runtime: String, platform: String) {
+        let slot = config.slot(index)
+        let watch = slot.model.hasPrefix("Apple Watch")
+        return (slot.model, "26.5", watch ? "watchOS" : "iOS")
+    }
+    public func simulatorName(index: Int) -> String { config.slot(index).simulatorName }
     public func bootHealthy(index: Int, startLevel: Int) throws -> (SimDevice, [String]) {
-        (SimDevice(name: SimPool.workerName(index), udid: "FAKE-\(index)", state: "Booted", runtime: "fake"), startLevel > 0 ? ["fake heal"] : [])
+        (SimDevice(name: simulatorName(index: index), udid: "FAKE-\(index)", state: "Booted", runtime: "fake"), startLevel > 0 ? ["fake heal"] : [])
     }
     public func shutdown(index: Int) {}
 }
@@ -124,7 +136,7 @@ public final class JobExecutor {
         func result(_ status: ResultStatus, _ summary: String, _ fill: (inout JobResult) -> Void = { _ in }) -> JobResult {
             timings.total = Date().timeIntervalSince(started)
             var r = JobResult(status: status, summary: summary, timings: timings, worker: workerId,
-                              device: SimPool.workerName(index), artifacts: artifacts)
+                              device: sims.simulatorName(index: index), artifacts: artifacts)
             fill(&r)
             if !notes.isEmpty { r.summary += " (\(notes.joined(separator: "; ")))" }
             return r
@@ -148,7 +160,9 @@ public final class JobExecutor {
             return result(.error, "simulator would not boot: \(error)")
         }
         timings.boot = Date().timeIntervalSince(bootStart)
-        let runtime = (try? sims.describe().runtime) ?? "?"
+        let described = try? sims.describe(index: index)
+        let runtime = described?.runtime ?? "?"
+        let destination = "platform=\(described?.platform ?? "iOS") Simulator,id=\(device.udid)"
 
         // Snapshot jobs build in simq's own checkout of the repository: same path for every worktree, so one warm
         // DerivedData; the user's directory is only read (objects shared through git alternates).
@@ -252,7 +266,7 @@ public final class JobExecutor {
                 for old in (try? FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil)) ?? []
                 where old.pathExtension == "xctestrun" { try? FileManager.default.removeItem(at: old) }
                 let args = ["build-for-testing"] + containerArgs(req.build) +
-                    ["-destination", "platform=iOS Simulator,id=\(device.udid)", "-derivedDataPath", dd.path] + req.build.buildArgs
+                    ["-destination", destination, "-derivedDataPath", dd.path] + req.build.buildArgs
                 let b = runner.run(config.xcodebuild, args, cwd: req.build.workdir, log: buildLog,
                                    timeout: TimeInterval(req.buildTimeout))
                 timings.build = (timings.build ?? 0) + b.duration
@@ -286,7 +300,7 @@ public final class JobExecutor {
         }
 
         var testArgs = ["test-without-building", "-xctestrun", xctestrun.path,
-                        "-destination", "platform=iOS Simulator,id=\(device.udid)",
+                        "-destination", destination,
                         "-resultBundlePath", bundle.path,
                         // One simulator per worker; parallelism comes from the pool, not from xcodebuild's clones.
                         "-parallel-testing-enabled", "NO"]
@@ -299,7 +313,7 @@ public final class JobExecutor {
         pendingSplit = nil
         if let n = req.shards, n > 1, req.parent == nil {
             onPhase("listing tests")
-            switch planShards(n, xctestrun: xctestrun, device: device, filters: filters, dd: dd, stampURL: stampURL, log: testLog) {
+            switch planShards(n, xctestrun: xctestrun, destination: destination, filters: filters, dd: dd, stampURL: stampURL, log: testLog) {
             case .success(let groups) where groups.count > 1:
                 pendingSplit = groups
                 return result(.passed, "split into \(groups.count) shards") { r in
@@ -422,13 +436,13 @@ public final class JobExecutor {
 
     /// Lists the tests the job selects (cached per build and filter set), groups them by `Target/Class` and deals
     /// the classes into at most `n` groups, heaviest first onto the lightest group, weighted by recorded durations.
-    func planShards(_ n: Int, xctestrun: URL, device: SimDevice, filters: [String], dd: URL, stampURL: URL, log: URL) -> Result<[[String]], ShardProblem> {
+    func planShards(_ n: Int, xctestrun: URL, destination: String, filters: [String], dd: URL, stampURL: URL, log: URL) -> Result<[[String]], ShardProblem> {
         let stampKey = readStamp(stampURL)?.key ?? "none"
         let cache = dd.appendingPathComponent("tests-\(sha256(([stampKey] + filters).joined(separator: "\n")).prefix(16)).json")
         if !FileManager.default.fileExists(atPath: cache.path) {
             let tmp = cache.appendingPathExtension("tmp")
             let r = runner.run(config.xcodebuild, ["test-without-building", "-xctestrun", xctestrun.path,
-                                                   "-destination", "platform=iOS Simulator,id=\(device.udid)",
+                                                   "-destination", destination,
                                                    "-enumerate-tests", "-test-enumeration-style", "flat",
                                                    "-test-enumeration-format", "json", "-test-enumeration-output-path", tmp.path] + filters,
                                log: log, timeout: 600)
@@ -500,10 +514,10 @@ public final class Worker {
         let host = ProcessInfo.processInfo.hostName.components(separatedBy: ".").first ?? "localhost"
         let version = shell(config.xcodebuild, ["-version"]).output
         let build = version.split(separator: "\n").first { $0.hasPrefix("Build version") }.map { String($0.dropFirst("Build version ".count)) } ?? "?"
-        let (model, runtime) = try sims.describe()
+        let (model, runtime, platform) = try sims.describe(index: index)
         let id = "\(host)/\(index)"
-        info = WorkerInfo(id: id, capabilities: WorkerCapabilities(xcodeBuild: build, runtime: runtime, model: model, host: host),
-                          simulator: SimPool.workerName(index))
+        info = WorkerInfo(id: id, capabilities: WorkerCapabilities(xcodeBuild: build, runtime: runtime, model: model, host: host, platform: platform),
+                          simulator: sims.simulatorName(index: index))
         executor = JobExecutor(paths: paths, config: config, index: index, sims: sims, runner: runner, workerId: id, xcodeBuild: build)
     }
 
