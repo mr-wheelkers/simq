@@ -57,7 +57,7 @@ any shell. Runs on macOS with Xcode.
 Needs Xcode (tested with 26.6) and at least one iOS simulator runtime. Install simq from its latest release:
 
 ```bash
-git clone --depth 1 --branch v1.0.2 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
+git clone --depth 1 --branch v1.0.4 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
 ~/Library/Caches/simq/src/scripts/install.sh
 ```
 
@@ -87,6 +87,8 @@ All of it is on [mr-wheelkers.github.io/simq](https://mr-wheelkers.github.io/sim
 - [How it works](docs/how-it-works.md): broker and workers, the build fingerprint, self-healing, sharding, design
   notes.
 - [Benchmarks](docs/benchmarks.md): build and test times with and without simq.
+- [Privacy policy](docs/privacy.md): what simq stores and for how long; it collects nothing and makes no network
+  connections of its own.
 - [Develop](docs/develop.md): building, the fake `xcodebuild`, end-to-end tests.
 
 ## Status

@@ -23,6 +23,11 @@ simq itself (the Swift source, the install script and the tests) is in the rest 
 [the repository](https://github.com/mr-wheelkers/simq). Documentation:
 [mr-wheelkers.github.io/simq](https://mr-wheelkers.github.io/simq/docs/).
 
+## Privacy
+
+simq runs entirely on your Mac and collects nothing; the plugin sends nothing anywhere. See the
+[privacy policy](https://mr-wheelkers.github.io/simq/docs/privacy/).
+
 ## License
 
 simq was created by Sviatoslav Kolesnyk and is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). Copies
