@@ -54,15 +54,20 @@ any shell. Runs on macOS with Xcode.
 
 ## Quick start
 
-Needs Xcode (tested with 26.6) and at least one iOS simulator runtime. In Claude Code:
+Needs Xcode (tested with 26.6) and at least one iOS simulator runtime. Install simq from its latest release:
+
+```bash
+git clone --depth 1 --branch v1.0.2 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
+~/Library/Caches/simq/src/scripts/install.sh
+```
+
+Then, in Claude Code:
 
 1. `/plugin marketplace add mr-wheelkers/simq`
 2. `/plugin install simq@simq`
-3. `/simq-setup`, which builds simq from the matching release, installs the broker and workers as launchd agents
-   and runs `simq doctor`.
+3. `/simq-setup`, which checks the install; with `--pool` it adds Apple Watch or iPad simulators.
 
-Without Claude Code, run `scripts/install.sh` from a checkout. Options, updating and uninstalling are in
-[Install](docs/install.md).
+Options, updating and uninstalling are in [Install](docs/install.md).
 
 Ask the agent in plain words; the skill steers it to simq:
 

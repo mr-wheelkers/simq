@@ -15,7 +15,8 @@ with `/simq-setup --pool "watch:Apple Watch Series 11 (46mm):1"`.
 
 **Do not run `xcodebuild test` / `build test` yourself, and do not boot or erase simulators for testing** when simq
 is installed — submit to simq instead. Check with `simq doctor` (or `/simq-status`); if `simq` is not found, tell the
-user it can be installed with `/simq-setup`, and fall back to their usual way only if they say so.
+user it is installed from its install guide (https://mr-wheelkers.github.io/simq/docs/install/; `/simq-setup`
+says the same), and fall back to their usual way only if they say so. Do not install it yourself.
 
 ## Submit and wait
 

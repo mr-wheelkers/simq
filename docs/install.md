@@ -2,31 +2,38 @@
 
 Needs Xcode (tested with 26.6) and at least one iOS simulator runtime.
 
-As a Claude Code plugin:
+Two steps: simq itself (the broker, the workers and the `simq` command), then, for Claude Code, the plugin.
 
-1. `/plugin marketplace add mr-wheelkers/simq`
-2. `/plugin install simq@simq`
-3. `/simq-setup`. It checks the toolchain, says what it will install and asks before going ahead, then checks out
-   simq's source at the release matching the plugin's version (into `~/Library/Caches/simq/src`), runs the install
-   script below from there and reports what `simq doctor` says.
+## Installing simq
 
-The plugin brings the `simq` skill, which tells the agent when and how to submit and how to read results,
-`/simq-status`, and `/simq-setup` (install, update, `doctor`, `uninstall`).
-
-## Installing without the plugin
-
-From a checkout of this repository:
+simq is built from source on your Mac. Check out its latest release and run the install script:
 
 ```bash
-scripts/install.sh                 # or: scripts/install.sh --workers 3 --model "iPhone 17" --runtime 26.5
+git clone --depth 1 --branch v1.0.2 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
+~/Library/Caches/simq/src/scripts/install.sh      # or add: --workers 3 --model "iPhone 17" --runtime 26.5
 ```
 
-It builds a release binary (under `~/Library/Caches/simq/build`), copies it to
+The latest release is on the [releases page](https://github.com/mr-wheelkers/simq/releases); use its tag in place
+of `v1.0.2`.
+
+The script builds a release binary (under `~/Library/Caches/simq/build`), copies it to
 `~/Library/Application Support/simq/bin/simq`, links `~/.local/bin/simq`, writes
 `~/Library/LaunchAgents/dev.simq.{broker,worker.N}.plist`, starts them, and runs `simq doctor`. If `~/.local/bin`
 is not on your `PATH`, add it.
 
-The defaults are 2 workers, an iPhone 17 and the newest iOS runtime. `--no-agents` installs the binary only.
+The defaults are 2 workers, an iPhone 17 and the newest runtime that can run it. `--no-agents` installs the binary
+only. Apple Watch and iPad pools are added with `--pool` ([Use](use.md#apple-watch-and-other-pools)).
+
+## The Claude Code plugin
+
+1. `/plugin marketplace add mr-wheelkers/simq`
+2. `/plugin install simq@simq`
+3. `/simq-setup`, which checks the install with `simq doctor`.
+
+The plugin brings the `simq` skill, which tells the agent when and how to submit and how to read results,
+`/simq-status`, and `/simq-setup`: it checks simq (`doctor`), changes its workers and pools (`--workers`,
+`--pool`, through the installed `simq install`) and uninstalls it. It never downloads or builds simq: when simq is
+missing or older than the plugin, it points here.
 
 ## The first start
 
@@ -42,7 +49,16 @@ simq doctor --fix
 
 ## Updating
 
-Run `scripts/install.sh` (or `/simq-setup`) again. It rebuilds the binary and restarts the agents.
+Move the checkout to the new release and run the install script again. It rebuilds the binary, keeps your pool
+settings and restarts the agents:
+
+```bash
+git -C ~/Library/Caches/simq/src fetch --depth 1 origin tag v1.0.2
+git -C ~/Library/Caches/simq/src checkout v1.0.2
+~/Library/Caches/simq/src/scripts/install.sh
+```
+
+with the new release's tag in place of `v1.0.2`. Update the plugin too: `/plugin marketplace update simq`.
 
 ## Uninstall
 
