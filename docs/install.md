@@ -9,12 +9,12 @@ Two steps: simq itself (the broker, the workers and the `simq` command), then, f
 simq is built from source on your Mac. Check out its latest release and run the install script:
 
 ```bash
-git clone --depth 1 --branch v1.0.2 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
+git clone --depth 1 --branch v1.0.4 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
 ~/Library/Caches/simq/src/scripts/install.sh      # or add: --workers 3 --model "iPhone 17" --runtime 26.5
 ```
 
 The latest release is on the [releases page](https://github.com/mr-wheelkers/simq/releases); use its tag in place
-of `v1.0.2`.
+of `v1.0.4`.
 
 The script builds a release binary (under `~/Library/Caches/simq/build`), copies it to
 `~/Library/Application Support/simq/bin/simq`, links `~/.local/bin/simq`, writes
@@ -53,12 +53,12 @@ Move the checkout to the new release and run the install script again. It rebuil
 settings and restarts the agents:
 
 ```bash
-git -C ~/Library/Caches/simq/src fetch --depth 1 origin tag v1.0.2
-git -C ~/Library/Caches/simq/src checkout v1.0.2
+git -C ~/Library/Caches/simq/src fetch --depth 1 origin tag v1.0.4
+git -C ~/Library/Caches/simq/src checkout v1.0.4
 ~/Library/Caches/simq/src/scripts/install.sh
 ```
 
-with the new release's tag in place of `v1.0.2`. Update the plugin too: `/plugin marketplace update simq`.
+with the new release's tag in place of `v1.0.4`. Update the plugin too: `/plugin marketplace update simq`.
 
 ## Uninstall
 
