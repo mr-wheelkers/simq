@@ -13,6 +13,8 @@ public struct BrokerRequest: Codable, Sendable {
     public var id: String?
     public var worker: WorkerInfo?
     public var phase: String?
+    /// heartbeat: seconds since the worker's running command last printed (nil when none runs).
+    public var idleSeconds: Double?
     public var result: JobResult?
     public var reason: String?
     /// release: false when the worker is only stopping, so the attempt is not counted. nil = true.
@@ -88,7 +90,7 @@ extension BrokerCore {
             res.job = claim(worker: w)
         case .heartbeat:
             guard let id = req.id, let w = req.worker else { return .failure("heartbeat needs id and worker") }
-            res.heartbeat = heartbeat(jobId: id, workerId: w.id, phase: req.phase ?? "running")
+            res.heartbeat = heartbeat(jobId: id, workerId: w.id, phase: req.phase ?? "running", idleSeconds: req.idleSeconds)
         case .report:
             guard let id = req.id, let w = req.worker, let r = req.result else { return .failure("report needs id, worker, result") }
             res.ok = report(jobId: id, workerId: w.id, result: r)

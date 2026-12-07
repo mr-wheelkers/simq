@@ -5,7 +5,8 @@ enum Daemons {
     static func broker(paths: SimqPaths) throws -> Int32 {
         Log.prefix = "simq-broker"
         let config = PoolConfig.load(paths)
-        let core = BrokerCore(store: try JobStore(paths: paths), leaseTTL: TimeInterval(config.leaseSeconds))
+        let core = BrokerCore(store: try JobStore(paths: paths), leaseTTL: TimeInterval(config.leaseSeconds),
+                              maxAttempts: max(1, config.maxAttempts))
         let server = SocketServer(path: paths.socket.path) { core.handle($0) }
         try server.start()
         Log.info("listening on \(paths.socket.path) (home \(paths.root.path), lease \(config.leaseSeconds)s)")

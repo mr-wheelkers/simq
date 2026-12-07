@@ -37,7 +37,11 @@ Of `submit --wait` and `wait`:
 | 3 | timeout: a test or the run hung |
 | 4 | infrastructure error: simulator, xcodebuild crash |
 | 5 | cancelled |
+| 6 | still running: the wait ran past `--max-wait`; the job carries on, and `simq wait ID` picks it up |
 | 64 | usage |
+
+`--wait`, `wait` and `log --follow` block for at most `--max-wait` seconds (default 540, `SIMQ_MAX_WAIT`; 0 = no
+limit). The default fits under an agent's 10-minute shell timeout, so a session never sits on simq for hours.
 
 ## Pool config
 
@@ -49,6 +53,7 @@ Of `submit --wait` and `wait`:
 | `model` | iPhone 17 | simulator device type |
 | `runtime` | null | iOS runtime; null is the newest |
 | `leaseSeconds` | 30 | a job is re-queued when its worker stops heart-beating for this long |
+| `maxAttempts` | 2 | a job re-queued this many times fails as an infrastructure error |
 | `maxConcurrentBuilds` | 1 | builds of different projects take turns too |
 | `allowSimulatorServiceRestart` | false | let healing restart CoreSimulatorService, which disturbs every simulator |
 | `pruneResultDays` | 7 | |

@@ -17,8 +17,9 @@ device = "iPhone 17"
 runtime = "26.5"
 platform = "watchOS"               # iOS or watchOS; usually inferred, see below
 timeout = 1800                     # test run wall clock, seconds
-build_timeout = 3600
+build_timeout = 1800
 test_timeout = 600                 # per test (XCTest rounds up to minutes)
+idle_timeout = 900                 # kill xcodebuild after this long without output (0 = off)
 shards = 2                         # split each run over up to 2 workers by test class
 snapshot = true                    # build in a shared checkout; see below
 ```

@@ -181,6 +181,25 @@ final class ParsingTests: XCTestCase {
         XCTAssertFalse(r.output.contains("never"))
     }
 
+    func testCommandRunnerIdleTimeoutKillsASilentCommand() {
+        let r = CommandRunner().run("/bin/sh", ["-c", "echo started; sleep 30 & sleep 30; echo never"], capture: true,
+                                    timeout: 60, idleTimeout: 1)
+        XCTAssertTrue(r.idleTimedOut)
+        XCTAssertTrue(r.timedOut)
+        XCTAssertLessThan(r.duration, 8)
+        XCTAssertFalse(r.output.contains("never"))
+    }
+
+    func testCommandRunnerIdleTimeoutSparesAChattyCommand() {
+        let runner = CommandRunner()
+        XCTAssertNil(runner.lastOutputAt)
+        let r = runner.run("/bin/sh", ["-c", "i=0; while [ $i -lt 15 ]; do echo tick; sleep 0.2; i=$((i+1)); done"],
+                           idleTimeout: 1)
+        XCTAssertFalse(r.idleTimedOut)
+        XCTAssertEqual(r.status, 0)
+        XCTAssertNil(runner.lastOutputAt, "cleared when nothing runs")
+    }
+
     func testCommandRunnerExitStatusAndCancel() {
         XCTAssertEqual(CommandRunner().run("/bin/sh", ["-c", "exit 3"]).status, 3)
         let runner = CommandRunner()

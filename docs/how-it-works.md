@@ -30,6 +30,10 @@ talk to the broker.
 ## Self-healing
 
 - Wall-clock timeouts for build and tests; the whole xcodebuild process group is killed.
+- A hang watchdog: xcodebuild (build or tests) that prints nothing for `idle_timeout` is killed as hung; by default
+  max(900 s, the per-test allowance + 300 s), so a single slow test can still run to its XCTest limit. Heartbeats
+  carry the time of the last output, and the broker takes back a job silent for the idle limit + 5 minutes even
+  while its worker still heart-beats; it gives up after 2 attempts (`maxAttempts`).
 - A run without results is retried once after rebooting the simulator.
 - Booting escalates reboot → erase → delete and re-clone from `simq-golden` (→ restart CoreSimulatorService, only
   if `allowSimulatorServiceRestart` is set, since that disturbs every simulator).
