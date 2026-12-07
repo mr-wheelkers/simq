@@ -26,6 +26,8 @@ only. Apple Watch and iPad pools are added with `--pool` ([Use](use.md#apple-wat
 
 ## The Claude Code plugin
 
+Add it from [Claude's plugin directory](https://claude.ai/customize/plugins/id/644a39da-add1-46a3-8b8a-2e466d9abefc%40anthropic-plugin-directory?via=directory), or in Claude Code:
+
 1. `/plugin marketplace add mr-wheelkers/simq`
 2. `/plugin install simq@simq`
 3. `/simq-setup`, which checks the install with `simq doctor`.

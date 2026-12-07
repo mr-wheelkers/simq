@@ -63,7 +63,7 @@ git clone --depth 1 --branch v1.0.5 https://github.com/mr-wheelkers/simq.git ~/L
 ~/Library/Caches/simq/src/scripts/install.sh
 ```
 
-Then, in Claude Code:
+Then add the plugin: from [Claude's plugin directory](https://claude.ai/customize/plugins/id/644a39da-add1-46a3-8b8a-2e466d9abefc%40anthropic-plugin-directory?via=directory), or in Claude Code:
 
 1. `/plugin marketplace add mr-wheelkers/simq`
 2. `/plugin install simq@simq`
@@ -99,8 +99,7 @@ simq runs its author's own iOS work on one Mac, driven by several agent sessions
 Multi-machine is not built, but the seams are: jobs carry repo, commit and a patch of the dirty tree, workers
 advertise what they can run, and results are self-contained, versioned JSON.
 
-Planned work and known problems are tracked in [GitHub issues](https://github.com/mr-wheelkers/simq/issues);
-report problems and ideas there.
+Report problems and ideas in [GitHub issues](https://github.com/mr-wheelkers/simq/issues).
 
 ## License
 
