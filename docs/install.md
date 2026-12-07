@@ -9,12 +9,12 @@ Two steps: simq itself (the broker, the workers and the `simq` command), then, f
 simq is built from source on your Mac. Check out its latest release and run the install script:
 
 ```bash
-git clone --depth 1 --branch v1.0.4 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
+git clone --depth 1 --branch v1.0.5 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
 ~/Library/Caches/simq/src/scripts/install.sh      # or add: --workers 3 --model "iPhone 17" --runtime 26.5
 ```
 
 The latest release is on the [releases page](https://github.com/mr-wheelkers/simq/releases); use its tag in place
-of `v1.0.4`.
+of `v1.0.5`.
 
 The script builds a release binary (under `~/Library/Caches/simq/build`), copies it to
 `~/Library/Application Support/simq/bin/simq`, links `~/.local/bin/simq`, writes
@@ -25,6 +25,8 @@ The defaults are 2 workers, an iPhone 17 and the newest runtime that can run it.
 only. Apple Watch and iPad pools are added with `--pool` ([Use](use.md#apple-watch-and-other-pools)).
 
 ## The Claude Code plugin
+
+Add it from [Claude's plugin directory](https://claude.ai/customize/plugins/id/644a39da-add1-46a3-8b8a-2e466d9abefc%40anthropic-plugin-directory?via=directory), or in Claude Code:
 
 1. `/plugin marketplace add mr-wheelkers/simq`
 2. `/plugin install simq@simq`
@@ -53,12 +55,12 @@ Move the checkout to the new release and run the install script again. It rebuil
 settings and restarts the agents:
 
 ```bash
-git -C ~/Library/Caches/simq/src fetch --depth 1 origin tag v1.0.4
-git -C ~/Library/Caches/simq/src checkout v1.0.4
+git -C ~/Library/Caches/simq/src fetch --depth 1 origin tag v1.0.5
+git -C ~/Library/Caches/simq/src checkout v1.0.5
 ~/Library/Caches/simq/src/scripts/install.sh
 ```
 
-with the new release's tag in place of `v1.0.4`. Update the plugin too: `/plugin marketplace update simq`.
+with the new release's tag in place of `v1.0.5`. Update the plugin too: `/plugin marketplace update simq`.
 
 ## Uninstall
 
