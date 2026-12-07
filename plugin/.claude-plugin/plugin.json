@@ -1,0 +1,20 @@
+{
+  "name": "simq",
+  "version": "1.0.4",
+  "description": "Queue iPhone, iPad and Apple Watch simulator tests: any session submits, an always-on harness with warm DerivedData and a pool of simulators runs them and returns the result.",
+  "author": {
+    "name": "Sviatoslav Kolesnyk"
+  },
+  "keywords": [
+    "ios",
+    "xcode",
+    "simulator",
+    "xcodebuild",
+    "testing",
+    "queue",
+    "watchos"
+  ],
+  "license": "Apache-2.0",
+  "repository": "https://github.com/mr-wheelkers/simq",
+  "homepage": "https://mr-wheelkers.github.io/simq/"
+}

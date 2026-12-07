@@ -52,9 +52,13 @@ public struct BuildSpec: Codable, Sendable, Equatable {
 public struct DeviceSpec: Codable, Sendable, Equatable {
     /// Device type name, e.g. "iPhone 17"; nil = whatever the pool runs.
     public var model: String?
-    /// iOS runtime version, e.g. "26.5"; nil = whatever the pool runs.
+    /// Runtime version, e.g. "26.5"; nil = whatever the pool runs.
     public var runtime: String?
-    public init(model: String? = nil, runtime: String? = nil) { self.model = model; self.runtime = runtime }
+    /// "iOS" or "watchOS"; nil = iOS. A job only goes to a worker of its platform.
+    public var platform: String?
+    public init(model: String? = nil, runtime: String? = nil, platform: String? = nil) {
+        self.model = model; self.runtime = runtime; self.platform = platform
+    }
 }
 
 public struct JobRequest: Codable, Sendable, Equatable {
@@ -216,11 +220,14 @@ public struct WorkerCapabilities: Codable, Sendable, Equatable {
     public var runtime: String
     public var model: String
     public var host: String
-    public init(xcodeBuild: String, runtime: String, model: String, host: String) {
-        self.xcodeBuild = xcodeBuild; self.runtime = runtime; self.model = model; self.host = host
+    /// The simulator platform, "iOS" or "watchOS"; nil (a worker from before pools) = iOS.
+    public var platform: String?
+    public init(xcodeBuild: String, runtime: String, model: String, host: String, platform: String? = nil) {
+        self.xcodeBuild = xcodeBuild; self.runtime = runtime; self.model = model; self.host = host; self.platform = platform
     }
 
     public func accepts(_ device: DeviceSpec) -> Bool {
+        if (device.platform ?? "iOS").caseInsensitiveCompare(platform ?? "iOS") != .orderedSame { return false }
         if let m = device.model, m.caseInsensitiveCompare(model) != .orderedSame { return false }
         if let r = device.runtime, r != runtime { return false }
         return true

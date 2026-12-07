@@ -13,7 +13,22 @@ public struct SimRuntime: Sendable, Equatable {
     public var identifier: String
     public var version: String
     public var name: String
-    public var isIOS: Bool { identifier.contains("iOS") }
+    /// "iOS", "watchOS", … as simctl reports it (older simctl: taken from the identifier).
+    public var platform: String
+    /// Device type identifiers this runtime can create; empty when simctl does not say.
+    public var supportedDeviceTypes: [String]
+    public init(identifier: String, version: String, name: String, platform: String? = nil, supportedDeviceTypes: [String] = []) {
+        self.identifier = identifier; self.version = version; self.name = name
+        self.platform = platform ?? (identifier.contains("watchOS") ? "watchOS" : identifier.contains("tvOS") ? "tvOS" : "iOS")
+        self.supportedDeviceTypes = supportedDeviceTypes
+    }
+    public var isIOS: Bool { platform == "iOS" }
+    /// The xcodebuild destination platform: "iOS Simulator", "watchOS Simulator".
+    public var destinationPlatform: String { "\(platform) Simulator" }
+    /// Whether a device of this type can be created on it.
+    public func supports(deviceType: String) -> Bool {
+        supportedDeviceTypes.isEmpty || supportedDeviceTypes.contains(deviceType)
+    }
 }
 
 public enum SimError: Error, CustomStringConvertible {
@@ -69,7 +84,9 @@ public final class Simctl: @unchecked Sendable {
         return (obj["runtimes"] as? [[String: Any]] ?? []).compactMap { r in
             guard r["isAvailable"] as? Bool ?? true, let id = r["identifier"] as? String,
                   let version = r["version"] as? String else { return nil }
-            return SimRuntime(identifier: id, version: version, name: r["name"] as? String ?? id)
+            let types = (r["supportedDeviceTypes"] as? [[String: Any]] ?? []).compactMap { $0["identifier"] as? String }
+            return SimRuntime(identifier: id, version: version, name: r["name"] as? String ?? id,
+                              platform: r["platform"] as? String, supportedDeviceTypes: types)
         }
     }
 
@@ -153,8 +170,29 @@ public struct PoolConfig: Codable, Sendable, Equatable {
     public var diskWarnGB: Int = 60
     public var xcodebuild: String = "/usr/bin/xcodebuild"
     public var xcrun: String = "/usr/bin/xcrun"
+    /// More pools beside the main one (`workers` × `model`), e.g. Apple Watch simulators. Their workers are
+    /// numbered after the main pool's, and their simulators are named `simq-<pool>-N`.
+    public var pools: [ExtraPool] = []
 
     public init() {}
+
+    /// All workers, main pool and extra pools.
+    public var totalWorkers: Int { max(1, workers) + pools.reduce(0) { $0 + max(0, $1.workers) } }
+
+    /// Which pool worker `index` (1-based, over all pools) belongs to.
+    public func slot(_ index: Int) -> PoolSlot {
+        var start = max(1, workers)
+        if index <= start { return PoolSlot(pool: nil, model: model, runtime: runtime, number: index) }
+        for p in pools where p.workers > 0 {
+            if index <= start + p.workers { return PoolSlot(pool: p.name, model: p.model, runtime: p.runtime, number: index - start) }
+            start += p.workers
+        }
+        // Beyond the configured workers (a stale agent): treat as the main pool.
+        return PoolSlot(pool: nil, model: model, runtime: runtime, number: index)
+    }
+
+    /// Every pool slot, in worker order.
+    public var slots: [(index: Int, slot: PoolSlot)] { (1...totalWorkers).map { ($0, slot($0)) } }
 
     public static func load(_ paths: SimqPaths) -> PoolConfig {
         guard let data = try? Data(contentsOf: paths.config) else { return PoolConfig() }
@@ -180,7 +218,33 @@ public struct PoolConfig: Codable, Sendable, Equatable {
         diskWarnGB = try c.decodeIfPresent(Int.self, forKey: .diskWarnGB) ?? d.diskWarnGB
         xcodebuild = try c.decodeIfPresent(String.self, forKey: .xcodebuild) ?? d.xcodebuild
         xcrun = try c.decodeIfPresent(String.self, forKey: .xcrun) ?? d.xcrun
+        pools = try c.decodeIfPresent([ExtraPool].self, forKey: .pools) ?? d.pools
     }
+}
+
+/// A pool beside the main one: `workers` simulators of `model`.
+public struct ExtraPool: Codable, Sendable, Equatable {
+    /// Short name, used in simulator names (`simq-<name>-N`): letters, digits and dashes.
+    public var name: String
+    public var model: String
+    /// Runtime version; nil = newest installed that can run `model`.
+    public var runtime: String?
+    public var workers: Int
+    public init(name: String, model: String, runtime: String? = nil, workers: Int = 1) {
+        self.name = name; self.model = model; self.runtime = runtime; self.workers = workers
+    }
+}
+
+/// One worker's place: its pool, model, runtime and number within the pool.
+public struct PoolSlot: Sendable, Equatable {
+    /// nil = the main pool.
+    public var pool: String?
+    public var model: String
+    public var runtime: String?
+    public var number: Int
+    public var prefix: String { pool.map { "simq-\($0)-" } ?? "simq-" }
+    public var simulatorName: String { "\(prefix)\(number)" }
+    public var goldenName: String { "\(prefix)golden" }
 }
 
 /// The golden simulator and the per-worker clones made from it.
@@ -206,53 +270,74 @@ public final class SimPool: @unchecked Sendable {
         return try body()
     }
 
+    /// The simulator of worker `index` in the main pool; `config.slot(index).simulatorName` covers every pool.
     public static func workerName(_ index: Int) -> String { "simq-\(index)" }
 
-    public func resolveRuntime() throws -> SimRuntime {
-        let all = try simctl.runtimes().filter(\.isIOS)
-        if let wanted = config.runtime {
-            guard let r = all.first(where: { $0.version == wanted || $0.version.hasPrefix(wanted + ".") }) else {
-                throw SimError.failed("iOS runtime \(wanted) is not installed (have: \(all.map(\.version).joined(separator: ", ")))")
+    /// The newest installed runtime that can create `model` (or the configured version), for the main pool.
+    public func resolveRuntime() throws -> SimRuntime { try resolveRuntime(config.slot(1)) }
+
+    private var runtimeCache: [String: SimRuntime] = [:]
+    private let cacheLock = NSLock()
+
+    /// The runtime for a pool slot: the configured version, or the newest installed one, that supports its model.
+    /// A runtime made for one device only (`iOS-27-2-iPhone19-4`) is passed over for any other model.
+    public func resolveRuntime(_ slot: PoolSlot) throws -> SimRuntime {
+        let cacheKey = "\(slot.model)|\(slot.runtime ?? "")"
+        cacheLock.lock(); let cached = runtimeCache[cacheKey]; cacheLock.unlock()
+        if let cached { return cached }
+        guard let type = try simctl.deviceTypeIdentifier(named: slot.model) else {
+            throw SimError.failed("unknown device model \(slot.model)")
+        }
+        let usable = try simctl.runtimes().filter { $0.supports(deviceType: type) }
+        let r: SimRuntime
+        if let wanted = slot.runtime {
+            guard let found = usable.first(where: { $0.version == wanted || $0.version.hasPrefix(wanted + ".") }) else {
+                throw SimError.failed("no runtime \(wanted) for \(slot.model) is installed (have: \(usable.map { "\($0.platform) \($0.version)" }.joined(separator: ", ")))")
             }
-            return r
+            r = found
+        } else {
+            guard let newest = usable.max(by: { $0.version.compare($1.version, options: .numeric) == .orderedAscending }) else {
+                throw SimError.failed("no installed simulator runtime can run \(slot.model)")
+            }
+            r = newest
         }
-        guard let newest = all.max(by: { $0.version.compare($1.version, options: .numeric) == .orderedAscending }) else {
-            throw SimError.failed("no iOS simulator runtime installed")
-        }
-        return newest
+        cacheLock.lock(); runtimeCache[cacheKey] = r; cacheLock.unlock()
+        return r
     }
 
-    /// The golden device: created once, never booted; workers clone it.
+    /// The golden device of a pool: created once; workers clone it.
     /// Booted once and shut down before anything is cloned from it: a new device's first boot runs a data
     /// migration that can take minutes, and clones of a migrated golden skip it.
-    public func golden() throws -> SimDevice {
-        let runtime = try resolveRuntime()
-        var g = try simctl.devices().first(where: { $0.name == Self.goldenName && $0.runtime == runtime.identifier })
+    public func golden(_ slot: PoolSlot) throws -> SimDevice {
+        let runtime = try resolveRuntime(slot)
+        let name = slot.goldenName
+        var g = try simctl.devices().first(where: { $0.name == name && $0.runtime == runtime.identifier })
         if g == nil {
-            guard let type = try simctl.deviceTypeIdentifier(named: config.model) else {
-                throw SimError.failed("unknown device model \(config.model)")
+            guard let type = try simctl.deviceTypeIdentifier(named: slot.model) else {
+                throw SimError.failed("unknown device model \(slot.model)")
             }
-            let udid = try simctl.create(name: Self.goldenName, deviceType: type, runtime: runtime.identifier)
-            Log.info("created \(Self.goldenName) \(config.model) iOS \(runtime.version) (\(udid))")
+            let udid = try simctl.create(name: name, deviceType: type, runtime: runtime.identifier)
+            Log.info("created \(name) \(slot.model) \(runtime.platform) \(runtime.version) (\(udid))")
             g = try simctl.devices().first(where: { $0.udid == udid })
         }
         guard var golden = g else { throw SimError.failed("created golden not listed") }
         let marker = lockFile?.deletingLastPathComponent().appendingPathComponent("golden-\(golden.udid).warm")
         if let marker, !FileManager.default.fileExists(atPath: marker.path) {
-            Log.info("first boot of \(Self.goldenName) (data migration; can take minutes)")
+            Log.info("first boot of \(name) (data migration; can take minutes)")
             let start = Date()
             try simctl.boot(golden, timeout: 1200)
             simctl.shutdown(golden)
             try? Data().write(to: marker)
-            Log.info("\(Self.goldenName) warmed in \(formatDuration(Date().timeIntervalSince(start)))")
+            Log.info("\(name) warmed in \(formatDuration(Date().timeIntervalSince(start)))")
             golden = try simctl.devices().first(where: { $0.udid == golden.udid }) ?? golden
         }
         return golden
     }
 
     public func device(for index: Int) throws -> SimDevice? {
-        let runtime = try resolveRuntime()
-        return try simctl.devices().first { $0.name == Self.workerName(index) && $0.runtime == runtime.identifier }
+        let slot = config.slot(index)
+        let runtime = try resolveRuntime(slot)
+        return try simctl.devices().first { $0.name == slot.simulatorName && $0.runtime == runtime.identifier }
     }
 
     /// The worker's simulator, cloned from golden if missing.
@@ -265,9 +350,10 @@ public final class SimPool: @unchecked Sendable {
     }
 
     private func cloneLocked(_ index: Int) throws -> SimDevice {
-        let g = try golden()
-        let udid = try simctl.clone(g, as: Self.workerName(index))
-        Log.info("cloned \(Self.workerName(index)) from golden (\(udid))")
+        let slot = config.slot(index)
+        let g = try golden(slot)
+        let udid = try simctl.clone(g, as: slot.simulatorName)
+        Log.info("cloned \(slot.simulatorName) from \(slot.goldenName) (\(udid))")
         guard let d = try simctl.devices().first(where: { $0.udid == udid }) else { throw SimError.failed("clone not listed") }
         return d
     }
@@ -301,7 +387,7 @@ public final class SimPool: @unchecked Sendable {
                 guard let booted = try device(for: index), booted.isBooted else { throw SimError.failed("not booted after boot") }
                 return (booted, notes)
             } catch {
-                Log.error("simulator \(Self.workerName(index)) level \(level): \(error)")
+                Log.error("simulator \(config.slot(index).simulatorName) level \(level): \(error)")
                 lastError = error
             }
         }

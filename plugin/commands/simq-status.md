@@ -1,6 +1,5 @@
 ---
 description: Show the simq test queue, its workers and recent results
-allowed-tools: Bash(simq status:*), Bash(simq doctor:*)
 argument-hint: "[job id]"
 ---
 

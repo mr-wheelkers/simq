@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds simq from this checkout (or the plugin's copy) and installs the binary and launchd agents.
+# Builds simq from this checkout and installs the binary and launchd agents.
 #   scripts/install.sh [--workers N] [--model "iPhone 17"] [--runtime 26.5] [--no-agents]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

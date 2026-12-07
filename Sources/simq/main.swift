@@ -8,7 +8,7 @@ simq — a queue for iOS simulator tests
 Client:
   simq submit [DIR] [--scheme S] [--only T]… [--skip T]… [--kind all|unit|ui] [--wait] [--max-wait SEC] [--json]
               [--priority N] [--timeout SEC] [--build-timeout SEC] [--test-timeout SEC] [--idle-timeout SEC]
-              [--device MODEL] [--runtime VER] [--label TEXT]
+              [--device MODEL] [--runtime VER] [--platform iOS|watchOS] [--label TEXT]
       Queue the tests of the Xcode project in DIR (default: current directory; settings from .simq.toml).
       --only/--skip take xcodebuild test identifiers (Target, Target/Class, Target/Class/test).
       With --wait: block, print the result; exit 0 passed, 1 tests failed, 2 build failed, 3 timeout,
@@ -23,7 +23,9 @@ Client:
   simq doctor [--fix]            check Xcode, runtimes, simulators, daemons
 
 Setup:
-  simq install [--workers N] [--model M] [--runtime V] [--link DIR]   install binary + launchd agents
+  simq install [--workers N] [--model M] [--runtime V] [--pool NAME:MODEL[:N]]… [--link DIR]
+                                 install binary + launchd agents; --pool adds a pool, e.g.
+                                 --pool "watch:Apple Watch Series 11 (46mm):1" (--pool NAME:0 removes it)
   simq uninstall [--delete-simulators] [--purge]
   simq config                    print the pool config
 
