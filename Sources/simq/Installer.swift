@@ -50,6 +50,23 @@ struct Installer {
         for _ in 0..<50 where launchctl(["print", "\(domain)/\(label)"]).status == 0 { usleep(100_000) }
     }
 
+    /// `NAME:MODEL[:N]` adds or changes pool NAME (N workers, default 1); `NAME:0` removes it.
+    static func applyPool(_ spec: String, to config: inout PoolConfig) throws {
+        var parts = spec.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard let name = parts.first, !name.isEmpty,
+              name.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "-" }) else {
+            throw UsageError("--pool NAME:MODEL[:N]: NAME is letters, digits and dashes (got \(spec))")
+        }
+        parts.removeFirst()
+        if parts == ["0"] { config.pools.removeAll { $0.name == name }; return }
+        var workers = 1
+        if parts.count >= 2, let n = Int(parts.last!) { workers = max(0, n); parts.removeLast() }
+        let model = parts.joined(separator: ":")
+        guard !model.isEmpty else { throw UsageError("--pool \(spec): no model") }
+        config.pools.removeAll { $0.name == name }
+        if workers > 0 { config.pools.append(ExtraPool(name: name, model: model, workers: workers)) }
+    }
+
     func install(_ argv: [String]) throws -> Int32 {
         let a = try Args(argv, flags: ["no-agents"])
         try paths.ensureDirectories()
@@ -57,8 +74,12 @@ struct Installer {
         if let n = try a.int("workers") { config.workers = max(1, n) }
         if let m = a.value("model") { config.model = m }
         if let r = a.value("runtime") { config.runtime = r }
+        for spec in a.list("pool") { try Self.applyPool(spec, to: &config) }
         try atomicWrite(JSON.encoder.encode(config), to: paths.config)
-        print("config: \(paths.config.path) (\(config.workers) worker(s), \(config.model), iOS \(config.runtime ?? "newest"))")
+        print("config: \(paths.config.path) (\(config.workers) worker(s), \(config.model), runtime \(config.runtime ?? "newest"))")
+        for p in config.pools {
+            print("  pool \(p.name): \(p.workers) worker(s), \(p.model), runtime \(p.runtime ?? "newest")")
+        }
 
         // Copy this binary into simq's home, so the agents do not depend on a build directory.
         guard let me = Bundle.main.executableURL?.resolvingSymlinksInPath() else { throw UsageError("cannot find own executable") }
@@ -89,7 +110,7 @@ struct Installer {
             try? FileManager.default.removeItem(at: plistURL(label))
         }
         var agents = [(Self.brokerLabel, ["broker"])]
-        for n in 1...config.workers { agents.append((Self.workerLabel(n), ["worker", "\(n)"])) }
+        for n in 1...config.totalWorkers { agents.append((Self.workerLabel(n), ["worker", "\(n)"])) }
         for (label, args) in agents {
             try plist(label: label, args: args, binary: binary.path).write(to: plistURL(label))
             let r = launchctl(["bootstrap", domain, plistURL(label).path])
@@ -158,16 +179,23 @@ struct Doctor {
         print("simulators:")
         let simctl = Simctl(xcrun: config.xcrun)
         let pool = SimPool(simctl: simctl, config: config, lockFile: paths.workers.appendingPathComponent("simulators.lock"))
-        var runtime: SimRuntime?
-        do {
-            runtime = try pool.resolveRuntime()
-            ok("runtime iOS \(runtime!.version) (\(config.runtime == nil ? "newest installed" : "configured")), model \(config.model)")
-            if try simctl.deviceTypeIdentifier(named: config.model) == nil { bad("unknown device model \(config.model)") }
-        } catch { bad("\(error)") }
-        if let runtime {
-            let owned = (try? simctl.ownedDevices()) ?? []
-            for n in 1...max(1, config.workers) {
-                let name = SimPool.workerName(n)
+        let owned = (try? simctl.ownedDevices()) ?? []
+        // Every simulator a pool uses, as name → runtime identifier: what is not in it is unused.
+        var expected: [String: String] = [:]
+        let byPool = Dictionary(grouping: config.slots, by: { $0.slot.pool ?? "" })
+        for key in byPool.keys.sorted() {
+            let slots = byPool[key]!.sorted { $0.index < $1.index }
+            let first = slots[0].slot
+            let label = first.pool.map { "pool \($0)" } ?? "main pool"
+            let runtime: SimRuntime
+            do {
+                runtime = try pool.resolveRuntime(first)
+                ok("\(label): \(first.model), \(runtime.platform) \(runtime.version) (\(first.runtime == nil ? "newest installed" : "configured")), \(slots.count) worker(s)")
+            } catch { bad("\(label): \(error)"); continue }
+            expected[first.goldenName] = runtime.identifier
+            for (n, slot) in slots {
+                let name = slot.simulatorName
+                expected[name] = runtime.identifier
                 if let d = owned.first(where: { $0.name == name && $0.runtime == runtime.identifier }) {
                     ok("\(name) \(d.state) (\(d.udid))")
                 } else if a.has("fix") {
@@ -176,9 +204,9 @@ struct Doctor {
                     warn("\(name) missing (its worker creates it on start; or `simq doctor --fix`)")
                 }
             }
-            let others = owned.filter { $0.runtime != runtime.identifier || ($0.name != SimPool.goldenName && !(1...max(1, config.workers)).map(SimPool.workerName).contains($0.name)) }
-            for d in others { warn("unused simq simulator \(d.name) (\(d.udid)) — `simq uninstall --delete-simulators` removes all") }
         }
+        let others = owned.filter { expected[$0.name] != $0.runtime }
+        for d in others { warn("unused simq simulator \(d.name) (\(d.udid)) — `simq uninstall --delete-simulators` removes all") }
 
         print("daemons:")
         let inst = Installer(paths: paths)
@@ -214,8 +242,16 @@ struct Doctor {
         }
 
         print("disk:")
-        let du = shell("/usr/bin/du", ["-sh", paths.derived.path, paths.artifacts.path])
-        for line in du.output.split(separator: "\n") { ok(String(line).replacingOccurrences(of: "\t", with: "  ")) }
+        let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1e9) }
+        var total: Int64 = 0
+        for (name, dir) in [("DerivedData", paths.derived), ("results", paths.artifacts), ("checkouts", paths.root.appendingPathComponent("checkouts"))] {
+            let used = diskUsage(dir)
+            total += used
+            ok("\(name): \(gb(used))")
+        }
+        let limit = Int64(config.diskWarnGB) * 1_000_000_000
+        if total > limit { warn("simq uses \(gb(total)), over diskWarnGB (\(config.diskWarnGB) GB): `simq prune`, or lower pruneDerivedDays") }
+        ok(config.pruneIntervalHours > 0 ? "broker prunes every \(config.pruneIntervalHours)h (results \(config.pruneResultDays)d, DerivedData \(config.pruneDerivedDays)d)" : "automatic prune off")
         print(problems == 0 ? "all good" : "\(problems) problem(s)")
         return problems == 0 ? 0 : 1
     }

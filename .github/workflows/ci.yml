@@ -24,7 +24,7 @@ jobs:
         run: swift test
       - name: Plugin manifests are valid JSON
         run: |
-          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json; do
+          for f in plugin/.claude-plugin/plugin.json .claude-plugin/marketplace.json; do
             python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f" && echo "ok $f"
           done
       - name: Shell scripts parse

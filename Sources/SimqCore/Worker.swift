@@ -2,15 +2,21 @@ import Foundation
 
 /// What a worker needs from simulators; the real one is `SimPool`, tests use `FakeSimulators`.
 public protocol SimulatorProvider: AnyObject {
-    func describe() throws -> (model: String, runtime: String)
+    /// The model, runtime version and platform of worker `index`'s simulator.
+    func describe(index: Int) throws -> (model: String, runtime: String, platform: String)
+    /// The name of worker `index`'s simulator.
+    func simulatorName(index: Int) -> String
     func bootHealthy(index: Int, startLevel: Int) throws -> (SimDevice, [String])
     func shutdown(index: Int)
 }
 
 extension SimPool: SimulatorProvider {
-    public func describe() throws -> (model: String, runtime: String) {
-        (config.model, try resolveRuntime().version)
+    public func describe(index: Int) throws -> (model: String, runtime: String, platform: String) {
+        let slot = config.slot(index)
+        let r = try resolveRuntime(slot)
+        return (slot.model, r.version, r.platform)
     }
+    public func simulatorName(index: Int) -> String { config.slot(index).simulatorName }
     public func shutdown(index: Int) {
         if let d = try? device(for: index) { simctl.shutdown(d) }
     }
@@ -18,10 +24,16 @@ extension SimPool: SimulatorProvider {
 
 /// No simulators at all: for tests that run a fake xcodebuild (`SIMQ_FAKE_SIMULATORS=1`).
 public final class FakeSimulators: SimulatorProvider {
-    public init() {}
-    public func describe() throws -> (model: String, runtime: String) { ("iPhone 17", "26.5") }
+    public let config: PoolConfig
+    public init(config: PoolConfig = PoolConfig()) { self.config = config }
+    public func describe(index: Int) throws -> (model: String, runtime: String, platform: String) {
+        let slot = config.slot(index)
+        let watch = slot.model.hasPrefix("Apple Watch")
+        return (slot.model, "26.5", watch ? "watchOS" : "iOS")
+    }
+    public func simulatorName(index: Int) -> String { config.slot(index).simulatorName }
     public func bootHealthy(index: Int, startLevel: Int) throws -> (SimDevice, [String]) {
-        (SimDevice(name: SimPool.workerName(index), udid: "FAKE-\(index)", state: "Booted", runtime: "fake"), startLevel > 0 ? ["fake heal"] : [])
+        (SimDevice(name: simulatorName(index: index), udid: "FAKE-\(index)", state: "Booted", runtime: "fake"), startLevel > 0 ? ["fake heal"] : [])
     }
     public func shutdown(index: Int) {}
 }
@@ -60,6 +72,8 @@ public final class JobExecutor {
     public var onPhase: (String) -> Void = { _ in }
     /// Set after a timeout or infrastructure failure: the next boot starts by healing.
     public var simulatorNeedsHeal = false
+    /// Set by `execute` when it split a sharded job instead of running it: the groups to hand to the broker.
+    public var pendingSplit: [[String]]?
 
     public init(paths: SimqPaths, config: PoolConfig, index: Int, sims: SimulatorProvider, runner: CommandRunner,
                 workerId: String, xcodeBuild: String) {
@@ -122,7 +136,7 @@ public final class JobExecutor {
         func result(_ status: ResultStatus, _ summary: String, _ fill: (inout JobResult) -> Void = { _ in }) -> JobResult {
             timings.total = Date().timeIntervalSince(started)
             var r = JobResult(status: status, summary: summary, timings: timings, worker: workerId,
-                              device: SimPool.workerName(index), artifacts: artifacts)
+                              device: sims.simulatorName(index: index), artifacts: artifacts)
             fill(&r)
             if !notes.isEmpty { r.summary += " (\(notes.joined(separator: "; ")))" }
             return r
@@ -146,7 +160,9 @@ public final class JobExecutor {
             return result(.error, "simulator would not boot: \(error)")
         }
         timings.boot = Date().timeIntervalSince(bootStart)
-        let runtime = (try? sims.describe().runtime) ?? "?"
+        let described = try? sims.describe(index: index)
+        let runtime = described?.runtime ?? "?"
+        let destination = "platform=\(described?.platform ?? "iOS") Simulator,id=\(device.udid)"
 
         // Snapshot jobs build in simq's own checkout of the repository: same path for every worktree, so one warm
         // DerivedData; the user's directory is only read (objects shared through git alternates).
@@ -168,30 +184,66 @@ public final class JobExecutor {
         var drift = false
         var builtFingerprint: String?
         let lockStart = Date()
-        // Build under the exclusive project lock, then hold it shared while testing so nobody rebuilds the products
-        // under the running tests. flock cannot downgrade atomically, so re-check the stamp after the downgrade.
-        for _ in 0..<3 {
+        // Snapshot jobs are keyed by the submitter's fingerprint of exactly the sha + patch they carry, so "is the
+        // build current?" never needs the shared checkout. In place, the tree on disk is what counts.
+        let fpPaths = req.build.fingerprintPaths.isEmpty ? nil : req.build.fingerprintPaths
+        func currentFingerprint() -> String {
+            snapshotRoot != nil ? req.source.fingerprint : Fingerprint.compute(dir: req.build.workdir, paths: fpPaths).fingerprint
+        }
+        // The tests run from an APFS clone of the products (instant, no extra disk until DerivedData changes),
+        // so the project lock is held only to check, build and clone: shards really run side by side, and a
+        // rebuild for another tree does not wait out a long test run.
+        let products = dd.appendingPathComponent("Build/Products")
+        let clone = art.appendingPathComponent("Products")
+        defer { try? FileManager.default.removeItem(at: clone) }
+        func cloneProducts(_ run: URL) -> URL? {
+            try? FileManager.default.removeItem(at: clone)
+            guard CommandRunner().run("/bin/cp", ["-cR", products.path, clone.path], timeout: 600).status == 0 else { return nil }
+            return clone.appendingPathComponent(run.lastPathComponent)
+        }
+        func currentRun(_ key: String) -> URL? {
+            guard let stamp = readStamp(stampURL), stamp.key == key, FileManager.default.fileExists(atPath: stamp.xctestrun) else { return nil }
+            return URL(fileURLWithPath: stamp.xctestrun)
+        }
+
+        onPhase("waiting for build lock")
+        let fp0 = currentFingerprint()
+        let key0 = stampKey(req, fingerprint: fp0, runtime: runtime)
+        do { try projectLock.lock(shared: true) } catch { return result(.error, "build lock: \(error)") }
+        if let run = currentRun(key0) {
+            buildSkipped = true
+            builtFingerprint = fp0
+            drift = snapshotRoot == nil && fp0 != req.source.fingerprint
+            xctestrun = cloneProducts(run)
+        }
+        projectLock.unlock()
+        timings.lockWait = Date().timeIntervalSince(lockStart)
+
+        if xctestrun == nil && !buildSkipped {
             onPhase("waiting for build lock")
             do { try projectLock.lock(shared: false) } catch { return result(.error, "build lock: \(error)") }
-            timings.lockWait = (timings.lockWait ?? 0) + Date().timeIntervalSince(lockStart)
+            timings.lockWait = Date().timeIntervalSince(lockStart)
             if runner.isCancelled { return result(.cancelled, "cancelled") }
-            if let snapshotRoot {
-                onPhase("preparing snapshot")
-                if let problem = prepareSnapshot(req.source, at: snapshotRoot, log: buildLog) {
-                    return result(.error, "snapshot: \(problem)") { $0.buildErrors = [tail(buildLog, lines: 15)] }
-                }
-            }
-
-            let fpPaths = req.build.fingerprintPaths.isEmpty ? nil : req.build.fingerprintPaths
-            let fp = Fingerprint.compute(dir: req.build.workdir, paths: fpPaths).fingerprint
-            drift = snapshotRoot == nil && fp != req.source.fingerprint
-            builtFingerprint = fp
-            let key = stampKey(req, fingerprint: fp, runtime: runtime)
-            if let stamp = readStamp(stampURL), stamp.key == key, FileManager.default.fileExists(atPath: stamp.xctestrun) {
-                buildSkipped = true
-                xctestrun = URL(fileURLWithPath: stamp.xctestrun)
+            var fp = currentFingerprint()
+            var key = stampKey(req, fingerprint: fp, runtime: runtime)
+            if currentRun(key) != nil {
+                buildSkipped = true  // another worker built it while we waited
             } else {
-                buildSkipped = false
+                // The checkout is shared by every snapshot job of this repository, whatever its build key: hold it
+                // from writing the snapshot until the build has read it.
+                let checkoutLock = FileLock(snapshotRoot.map { $0.appendingPathExtension("lock") } ?? dd.appendingPathComponent("unused.lock"))
+                defer { checkoutLock.unlock() }
+                if let snapshotRoot {
+                    onPhase("waiting for the checkout")
+                    do { try checkoutLock.lock() } catch { return result(.error, "checkout lock: \(error)") }
+                    onPhase("preparing snapshot")
+                    if let problem = prepareSnapshot(req.source, at: snapshotRoot, log: buildLog) {
+                        return result(.error, "snapshot: \(problem)") { $0.buildErrors = [tail(buildLog, lines: 15)] }
+                    }
+                } else {
+                    fp = currentFingerprint()
+                    key = stampKey(req, fingerprint: fp, runtime: runtime)
+                }
                 try? FileManager.default.removeItem(at: stampURL)
                 let globalLock = FileLock(paths.globalBuildLock)
                 if config.maxConcurrentBuilds <= 1 {
@@ -211,33 +263,33 @@ public final class JobExecutor {
                     }
                 }
                 onPhase("building")
-                let products = dd.appendingPathComponent("Build/Products")
                 for old in (try? FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil)) ?? []
                 where old.pathExtension == "xctestrun" { try? FileManager.default.removeItem(at: old) }
                 let args = ["build-for-testing"] + containerArgs(req.build) +
-                    ["-destination", "platform=iOS Simulator,id=\(device.udid)", "-derivedDataPath", dd.path] + req.build.buildArgs
+                    ["-destination", destination, "-derivedDataPath", dd.path] + req.build.buildArgs
                 let b = runner.run(config.xcodebuild, args, cwd: req.build.workdir, log: buildLog,
                                    timeout: TimeInterval(req.buildTimeout))
                 timings.build = (timings.build ?? 0) + b.duration
                 if b.cancelled { return result(.cancelled, "cancelled during build") }
                 if b.timedOut { return result(.timeout, "build timed out after \(formatDuration(Double(req.buildTimeout)))") }
                 let logText = (try? String(contentsOf: buildLog, encoding: .utf8)) ?? ""
+                let built = snapshotRoot == nil && fp != req.source.fingerprint
                 guard b.status == 0, let run = newestXCTestRun(in: products, testPlan: req.build.testPlan) else {
                     let errs = buildErrors(fromLog: logText)
                     return result(.buildFailed, "build failed (exit \(b.status))") {
                         $0.buildErrors = errs.isEmpty ? [tail(buildLog, lines: 15)] : errs
-                        $0.sourceDrift = drift
+                        $0.sourceDrift = built
                     }
                 }
-                xctestrun = run
                 let stamp = BuildStamp(key: key, fingerprint: fp, xctestrun: run.path, builtAt: Date())
                 try? atomicWrite(JSON.encoder.encode(stamp), to: stampURL)
             }
-            do { try projectLock.lock(shared: true) } catch { return result(.error, "build lock: \(error)") }
-            if let stamp = readStamp(stampURL), stamp.key == key { break }
-            xctestrun = nil  // someone rebuilt between unlock and shared lock: go again
+            builtFingerprint = fp
+            drift = snapshotRoot == nil && fp != req.source.fingerprint
+            xctestrun = currentRun(key).flatMap(cloneProducts)
+            projectLock.unlock()
         }
-        guard let xctestrun else { return result(.error, "products kept changing under the build lock") }
+        guard let xctestrun else { return result(.error, "could not clone the built products for testing") }
         artifacts["xctestrun"] = xctestrun.path
 
         let filters: [String]
@@ -248,7 +300,7 @@ public final class JobExecutor {
         }
 
         var testArgs = ["test-without-building", "-xctestrun", xctestrun.path,
-                        "-destination", "platform=iOS Simulator,id=\(device.udid)",
+                        "-destination", destination,
                         "-resultBundlePath", bundle.path,
                         // One simulator per worker; parallelism comes from the pool, not from xcodebuild's clones.
                         "-parallel-testing-enabled", "NO"]
@@ -257,6 +309,22 @@ public final class JobExecutor {
                          "-maximum-test-execution-time-allowance", "\(t)"]
         }
         testArgs += filters
+
+        pendingSplit = nil
+        if let n = req.shards, n > 1, req.parent == nil {
+            onPhase("listing tests")
+            switch planShards(n, xctestrun: xctestrun, destination: destination, filters: filters, dd: dd, stampURL: stampURL, log: testLog) {
+            case .success(let groups) where groups.count > 1:
+                pendingSplit = groups
+                return result(.passed, "split into \(groups.count) shards") { r in
+                    r.buildSkipped = buildSkipped; r.sourceDrift = drift; r.builtFingerprint = builtFingerprint
+                }
+            case .success:
+                notes.append("one test class: not sharded")
+            case .failure(let problem):
+                notes.append("not sharded: \(problem)")
+            }
+        }
 
         for attempt in 1...2 {
             if attempt > 1 {
@@ -294,8 +362,14 @@ public final class JobExecutor {
                 case .failed: text = "\(s.failed) failed, \(s.passed) passed" + (s.skipped > 0 ? ", \(s.skipped) skipped" : "")
                 default: text = "no tests ran (check --only / --kind)"
                 }
+                recordDurations(bundle, into: dd.appendingPathComponent("durations.json"))
+                var failures = s.failures
+                if !failures.isEmpty, let files = exportFailureAttachments(bundle, to: art.appendingPathComponent("attachments")) {
+                    failures = AttachmentManifest.attach(files, to: failures)
+                    artifacts["attachments"] = art.appendingPathComponent("attachments").path
+                }
                 return result(status, text) { r in
-                    r.passed = s.passed; r.failed = s.failed; r.skipped = s.skipped; r.failures = s.failures
+                    r.passed = s.passed; r.failed = s.failed; r.skipped = s.skipped; r.failures = failures
                     r.buildSkipped = buildSkipped; r.sourceDrift = drift; r.builtFingerprint = builtFingerprint
                 }
             }
@@ -358,6 +432,56 @@ public final class JobExecutor {
         return nil
     }
 
+    struct ShardProblem: Error, CustomStringConvertible { var description: String }
+
+    /// Lists the tests the job selects (cached per build and filter set), groups them by `Target/Class` and deals
+    /// the classes into at most `n` groups, heaviest first onto the lightest group, weighted by recorded durations.
+    func planShards(_ n: Int, xctestrun: URL, destination: String, filters: [String], dd: URL, stampURL: URL, log: URL) -> Result<[[String]], ShardProblem> {
+        let stampKey = readStamp(stampURL)?.key ?? "none"
+        let cache = dd.appendingPathComponent("tests-\(sha256(([stampKey] + filters).joined(separator: "\n")).prefix(16)).json")
+        if !FileManager.default.fileExists(atPath: cache.path) {
+            let tmp = cache.appendingPathExtension("tmp")
+            let r = runner.run(config.xcodebuild, ["test-without-building", "-xctestrun", xctestrun.path,
+                                                   "-destination", destination,
+                                                   "-enumerate-tests", "-test-enumeration-style", "flat",
+                                                   "-test-enumeration-format", "json", "-test-enumeration-output-path", tmp.path] + filters,
+                               log: log, timeout: 600)
+            guard r.status == 0, rename(tmp.path, cache.path) == 0 else { return .failure(ShardProblem(description: "test enumeration failed (exit \(r.status))")) }
+        }
+        guard let data = try? Data(contentsOf: cache), let tests = try? TestEnumeration.parse(data) else {
+            try? FileManager.default.removeItem(at: cache)
+            return .failure(ShardProblem(description: "could not read the test list"))
+        }
+        let durations = (try? Data(contentsOf: dd.appendingPathComponent("durations.json")))
+            .flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+        return .success(ShardPlanner.plan(tests: tests, shards: n, durations: durations))
+    }
+
+    /// Per-class durations from a result bundle, merged into `file` (latest run wins).
+    func recordDurations(_ bundle: URL, into file: URL) {
+        let r = CommandRunner().run(config.xcrun, ["xcresulttool", "get", "test-results", "tests", "--path", bundle.path, "--compact"],
+                                    capture: true, timeout: 120)
+        guard r.status == 0, let start = r.output.firstIndex(of: "{"),
+              let fresh = try? ShardPlanner.classDurations(fromTestResults: Data(r.output[start...].utf8)), !fresh.isEmpty else { return }
+        var all = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+        all.merge(fresh) { $1 }
+        if let data = try? JSONEncoder().encode(all) { try? atomicWrite(data, to: file) }
+    }
+
+    /// Exports what XCTest attached to failures (screenshots of failing UI tests). nil when there is nothing.
+    private func exportFailureAttachments(_ bundle: URL, to dir: URL) -> [String: [String]]? {
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let r = CommandRunner().run(config.xcrun, ["xcresulttool", "export", "attachments", "--path", bundle.path,
+                                                   "--output-path", dir.path, "--only-failures"], capture: true, timeout: 300)
+        guard r.status == 0, let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
+              let files = try? AttachmentManifest.parse(data, directory: dir), !files.isEmpty else {
+            if r.status != 0 { Log.error("export attachments: exit \(r.status) \(r.output.prefix(200))") }
+            return nil
+        }
+        return files
+    }
+
     private func readSummary(_ bundle: URL) -> XCResultSummary? {
         guard FileManager.default.fileExists(atPath: bundle.path) else { return nil }
         let r = CommandRunner().run(config.xcrun, ["xcresulttool", "get", "test-results", "summary", "--path", bundle.path, "--compact"],
@@ -390,10 +514,10 @@ public final class Worker {
         let host = ProcessInfo.processInfo.hostName.components(separatedBy: ".").first ?? "localhost"
         let version = shell(config.xcodebuild, ["-version"]).output
         let build = version.split(separator: "\n").first { $0.hasPrefix("Build version") }.map { String($0.dropFirst("Build version ".count)) } ?? "?"
-        let (model, runtime) = try sims.describe()
+        let (model, runtime, platform) = try sims.describe(index: index)
         let id = "\(host)/\(index)"
-        info = WorkerInfo(id: id, capabilities: WorkerCapabilities(xcodeBuild: build, runtime: runtime, model: model, host: host),
-                          simulator: SimPool.workerName(index))
+        info = WorkerInfo(id: id, capabilities: WorkerCapabilities(xcodeBuild: build, runtime: runtime, model: model, host: host, platform: platform),
+                          simulator: sims.simulatorName(index: index))
         executor = JobExecutor(paths: paths, config: config, index: index, sims: sims, runner: runner, workerId: id, xcodeBuild: build)
     }
 
@@ -405,7 +529,9 @@ public final class Worker {
         currentLock.lock(); let id = currentJob; currentLock.unlock()
         guard let id else { return }
         runner.cancel()
-        _ = try? link.send(BrokerRequest(op: .release, id: id, worker: info, reason: reason))
+        var req = BrokerRequest(op: .release, id: id, worker: info, reason: reason)
+        req.countAttempt = false
+        _ = try? link.send(req)
     }
 
     private var pendingReportURL: URL { state.appendingPathComponent("pending-report.json") }
@@ -487,6 +613,18 @@ public final class Worker {
 
         if wasLost {
             Log.error("lost the lease on \(job.id); dropping it (\(result.status.rawValue))")
+            return true
+        }
+        if let groups = executor.pendingSplit {
+            executor.pendingSplit = nil
+            var req = BrokerRequest(op: .split, id: job.id, worker: info, result: result)
+            req.groups = groups
+            if let r = try? link.send(req), r.ok {
+                Log.info("split \(job.id) into \(groups.count) shards")
+            } else {
+                Log.error("broker refused to split \(job.id); handing it back")
+                _ = try? link.send(BrokerRequest(op: .release, id: job.id, worker: info, reason: "split refused"))
+            }
             return true
         }
         Log.info("finished \(job.id): \(result.status.rawValue) — \(result.summary)")

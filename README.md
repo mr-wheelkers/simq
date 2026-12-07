@@ -2,159 +2,108 @@
 
 [![CI](https://github.com/mr-wheelkers/simq/actions/workflows/ci.yml/badge.svg)](https://github.com/mr-wheelkers/simq/actions/workflows/ci.yml)
 
-A queue for iOS simulator tests. Any number of sessions (people, scripts, Claude Code agents) submit a test run;
-an always-on harness runs them one per simulator, with warm DerivedData, and hands back the result. Nobody runs a
-cold `xcodebuild build test` behind a lock any more, and nobody fights over a simulator.
+**A queue for iOS simulator tests. Any number of sessions submit a test run; an always-on harness runs them one per
+simulator, with warm DerivedData, and hands back the result.**
 
-```
+Several coding agents, scripts or people testing one iOS app on one Mac get in each other's way. Each runs a cold
+`xcodebuild build test`, they fight over the same simulator, and a test that hangs blocks the session for good.
+
+simq is a small broker and a pool of simulator workers that run those test runs instead. A session submits from the
+project's folder and waits; the broker queues the run, a worker builds it only when the source changed, runs the
+tests on its own simulator under timeouts, and returns pass/fail counts and the failing tests with their messages.
+
+```bash
 simq submit --wait            # from an iOS project: build if needed, test, print the result, exit 0/1/2/…
 ```
 
-## How it works
+**Documentation: [mr-wheelkers.github.io/simq](https://mr-wheelkers.github.io/simq/docs/)** (the same pages are
+in [docs/](docs/)).
 
-```
- clients ──submit/get/cancel──▶  simq broker  ◀──claim/heartbeat/report──  simq worker 1 ─▶ simq-1 (simulator)
- (simq CLI)     Unix socket      disk queue                                 simq worker 2 ─▶ simq-2
-                                 leases                                          │
-                                 results                                    shared per-project DerivedData
-                                                                            (build lock: one build at a time)
-```
+## What it does
 
-- **Broker** (`simq broker`, launchd `dev.simq.broker`): owns the queue on disk
-  (`~/Library/Application Support/simq/queue/{incoming,running,done}`), hands jobs out as leases, re-queues a job
-  when its worker stops heart-beating (crash, `kill -9`), gives up after 3 attempts, stores results. Clients only talk
-  to the broker.
-- **Workers** (`simq worker N`, launchd `dev.simq.worker.N`): one per simulator. A worker claims a job, then
-  1. runs the project's `generate` hook (e.g. `xcodegen`) and `xcodebuild build-for-testing` into a DerivedData
-     directory per project, **skipped** when the source fingerprint (git tree + dirty diff + untracked files, or file
-     mtimes outside git), Xcode build and settings are unchanged since the last build;
-  2. `xcodebuild test-without-building -xctestrun …` on its own simulator, parallel testing off (parallelism comes
-     from the pool), per-test timeouts on so a hanging test fails instead of hanging the run;
-  3. `xcresulttool get test-results summary` → pass/fail counts, failing tests with messages, timings, artifact paths.
-- **Self-healing**: wall-clock timeouts for build and tests (the whole xcodebuild process group is killed); a run
-  without results is retried once after rebooting the simulator; booting escalates reboot → erase → delete and
-  re-clone from `simq-golden` (→ restart CoreSimulatorService, only if `allowSimulatorServiceRestart` is set, since
-  that disturbs every simulator). A restarted worker kills what its previous self left running and re-sends an
-  undelivered result. launchd restarts crashed daemons.
+### Runs the tests, not the build again
+
+- **Warm DerivedData per project.** A worker skips `build-for-testing` entirely when the source fingerprint (git
+  tree, dirty diff and untracked files), the Xcode build and the settings are unchanged since the last build. On a
+  large app that turns 42 s of an unchanged warm build, or 307 s of a cold one, into nothing
+  ([Benchmarks](docs/benchmarks.md)).
+- **One build at a time per project.** Two workers on one project build once; builds of different projects take
+  turns too.
+- **Worktrees share a build.** In snapshot mode a job carries the commit plus a patch of the dirty tree, and every
+  worktree of a repository builds in one simq-owned checkout instead of cold.
+
+### Shares the simulators
+
+- **One job per simulator**, from a pool of `simq-1…N` cloned from a warm `simq-golden`, so sessions are served in
+  order and never fight over a device.
+- **Sharding.** `--shards N` deals the test classes over N workers, slowest first, using durations from earlier
+  runs, and merges the results into one.
+- **iPhone, iPad and Apple Watch.** Extra pools run other devices beside the main one; a watchOS project's
+  tests go to a watch pool on their own.
 - **Only `simq-*` simulators** are ever booted, erased, cloned or deleted.
 
-Multi-machine is not built, but the seams are: jobs carry repo + sha + a saved patch of the dirty tree, workers
-advertise capabilities (Xcode build, runtime, model) that jobs match on, results are self-contained JSON, and both
-schemas are versioned.
+### Survives hangs and crashes
 
-## Install
+- **Timeouts** for the build, the run and each test; a kill takes the whole xcodebuild process group.
+- **Self-healing.** A run without results is retried once after rebooting the simulator; a simulator that will not
+  boot is rebooted, erased, then re-cloned. A worker that stops heart-beating has its job re-queued (3 attempts at
+  most), and launchd restarts crashed daemons.
+- **Results that read the same way every time**: pass/fail counts, failing tests with messages, timings and
+  artifact paths, as text or JSON, and an exit code per outcome.
 
-Needs Xcode (tested with 26.6) and at least one iOS simulator runtime.
+Works with Claude Code as a plugin (a skill that steers the agent to simq, `/simq-setup`, `/simq-status`), and from
+any shell. Runs on macOS with Xcode.
 
-```bash
-scripts/install.sh                 # or: scripts/install.sh --workers 3 --model "iPhone 17" --runtime 26.5
-```
+## Quick start
 
-This builds a release binary, copies it to `~/Library/Application Support/simq/bin/simq`, links
-`~/.local/bin/simq`, writes `~/Library/LaunchAgents/dev.simq.{broker,worker.N}.plist`, starts them, and runs
-`simq doctor`. Run it again to update. The first start takes a few minutes: the workers create `simq-golden`,
-boot it once (a new simulator's first boot runs a data migration), and clone `simq-1…N` from it. `simq uninstall [--delete-simulators] [--purge]` removes it.
-
-As a Claude Code plugin: this repository is a plugin and a one-plugin marketplace. Add it (`/plugin marketplace add
-<path or repo>`, then `/plugin install simq@simq`), then run `/simq-setup`. The plugin gives sessions a skill (when
-and how to submit, how to read results), `/simq-status`, and `/simq-setup` (install, update, doctor, uninstall).
-
-## Use
+Needs Xcode (tested with 26.6) and at least one iOS simulator runtime. Install simq from its latest release:
 
 ```bash
-simq submit --wait                                # all tests of the project in the current directory
-simq submit ~/src/App --wait --kind unit          # unit test bundles only
-simq submit --wait --only AppTests/ParserTests --only AppUITests/LoginTests/testLogin
-simq submit --wait --json                         # job + result as JSON
-simq submit                                       # queue and print the id; later: simq wait ID
-simq status [ID]                                  # workers, queue, recent results / one job
-simq log ID [--build] [--follow]
-simq cancel ID
-simq prune [--days 7] [--derived-days 14]
-simq doctor [--fix]
+git clone --depth 1 --branch v1.0.4 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
+~/Library/Caches/simq/src/scripts/install.sh
 ```
 
-Exit codes of `submit --wait` / `wait`: 0 passed, 1 tests failed, 2 build failed, 3 timeout, 4 infrastructure
-error, 5 cancelled, 64 usage.
+Then, in Claude Code:
 
-### `.simq.toml`
+1. `/plugin marketplace add mr-wheelkers/simq`
+2. `/plugin install simq@simq`
+3. `/simq-setup`, which checks the install; with `--pool` it adds Apple Watch or iPad simulators.
 
-Optional; looked up from the submit directory to the git root. Without it simq uses the single
-`.xcworkspace`/`.xcodeproj` in the directory and a scheme of the same name.
+Options, updating and uninstalling are in [Install](docs/install.md).
 
-```toml
-workdir = "ios"                    # where xcodebuild runs, relative to this file
-project = "App.xcodeproj"          # or: workspace = "App.xcworkspace"
-scheme = "App"
-test_plan = "Fast"
-generate = "xcodegen"              # run before a build (only when one is needed)
-build_args = ["-skipPackagePluginValidation", "-skipMacroValidation"]
-skip = ["AppUITests/SlowTests"]    # default skips, dropped when --only is given
-fingerprint = ["ios"]              # what counts as "the source changed" (default: workdir)
-device = "iPhone 17"
-runtime = "26.5"
-timeout = 1800                     # test run wall clock, seconds
-build_timeout = 3600
-test_timeout = 600                 # per test (XCTest rounds up to minutes)
-```
+Ask the agent in plain words; the skill steers it to simq:
 
-Generated projects (`generate`) should be git-ignored, or regenerating them changes the fingerprint.
+- "Run the unit tests and tell me what failed." The agent runs `simq submit --wait --kind unit` and reads the `✗`
+  lines: the test id and its assertion message.
+- "Check the login UI test still passes." The agent submits only that test with `--only`.
+- "Run everything, it's a big suite." The agent submits with `--shards 2`, and two simulators split the classes.
 
-### Pool config
+## Documentation
 
-`~/Library/Application Support/simq/config.json` (written by `install`; `simq config` prints it): `workers`,
-`model`, `runtime` (null = newest), `leaseSeconds` (30), `maxConcurrentBuilds` (1: builds of different projects take
-turns too), `allowSimulatorServiceRestart` (false), `xcodebuild`, `xcrun`. Restart the agents after editing
-(`scripts/install.sh` again).
+All of it is on [mr-wheelkers.github.io/simq](https://mr-wheelkers.github.io/simq/docs/), and in [docs/](docs/):
 
-`SIMQ_HOME` moves everything (queue, DerivedData, artifacts, socket); `SIMQ_SOCKET` moves only the socket.
+- [Install](docs/install.md): the plugin, the install script, what it sets up, updating, uninstalling.
+- [Use](docs/use.md): the CLI, exit codes, the pool's `config.json`, Apple Watch and other pools, where simq keeps
+  its files.
+- [Projects](docs/projects.md): `.simq.toml`, the platform, generated projects, snapshot mode.
+- [How it works](docs/how-it-works.md): broker and workers, the build fingerprint, self-healing, sharding, design
+  notes.
+- [Benchmarks](docs/benchmarks.md): build and test times with and without simq.
+- [Privacy policy](docs/privacy.md): what simq stores and for how long; it collects nothing and makes no network
+  connections of its own.
+- [Develop](docs/develop.md): building, the fake `xcodebuild`, end-to-end tests.
 
-## Develop
+## Status
 
-```bash
-swift build
-swift test          # queue logic, parsing, worker pipeline and real daemons against a fake xcodebuild
-scripts/e2e.sh      # end to end with real simulators: FaultApp (pass/fail/hang) and an optional real project
-```
+simq runs its author's own iOS work on one Mac, driven by several agent sessions at once, and grows with that use.
+Multi-machine is not built, but the seams are: jobs carry repo, commit and a patch of the dirty tree, workers
+advertise what they can run, and results are self-contained, versioned JSON.
 
-`Tests/SimqCoreTests/Shims/xcodebuild` is the fake: it records builds and test runs, can fail, hang, or produce no
-result bundle, and detects two runs on one simulator. `Fixtures/FaultApp` is a tiny XcodeGen app whose tests pass,
-fail, run slowly and hang on purpose.
-
-## Benchmarks
-
-Measured on an Apple Silicon MacBook Air, Xcode 26.6, iOS 26.5, iPhone 17 simulator, wall-clock seconds.
-
-| step | small app (plain `.xcodeproj`, 5 tests) | large app (XcodeGen + SwiftPM, 417 tests, 41 UI) |
-| --- | --- | --- |
-| `build-for-testing`, empty DerivedData | 9s | 307s |
-| `build-for-testing`, warm, nothing changed | 2s | 42s — simq skips this entirely |
-| `build-for-testing`, warm, one file touched | – | 65s |
-| `test-without-building`, unit bundle only | 13s | 40s |
-| `test-without-building`, everything | 76s | 869s |
-
-A cold `xcodebuild build test` in a fresh checkout pays the first row every time. Through simq an unchanged tree
-goes straight to testing, and a small change rebuilds incrementally.
-
-## Design notes
-
-- **Parallel testing is off in workers.** With xcodebuild's default, the small app's run cloned the destination
-  three times, relaunched after `(ipc/mig) server died`, and took 146s instead of 76s. Parallelism comes from the
-  pool: one job per simulator, several simulators.
-- **Golden simulator.** A new simulator's first boot runs a data migration that can take minutes. simq boots
-  `simq-golden` once and clones worker simulators from it; clones boot in well under a minute.
-- **Snapshot mode** (`snapshot = true`): DerivedData is per project path, so every new worktree of a repository would
-  build cold. A snapshot job carries the commit plus a patch of the dirty tree (untracked files included, built in a
-  temporary index and object directory, so the submitter's repository is never written to); the worker applies it in
-  one simq-owned checkout per repository (`git clone --shared`), shared by all worktrees.
-- **Builds are serialised per project** with a file lock: exclusive while building, shared while tests read the
-  products, so two workers on one project build once.
-
-## Roadmap
-
-Planned work is tracked in [GitHub issues](https://github.com/mr-wheelkers/simq/issues) and the
-[simq roadmap](https://github.com/users/mr-wheelkers/projects/4) project.
+Planned work and known problems are tracked in [GitHub issues](https://github.com/mr-wheelkers/simq/issues);
+report problems and ideas there.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+simq was created by Sviatoslav Kolesnyk and is licensed under the [Apache License 2.0](LICENSE): free to use, change
+and share. Copies and derived works must keep the [NOTICE](NOTICE) file and mark what they changed. The licence
+covers the code, not the name: a fork should use a name of its own rather than "simq".

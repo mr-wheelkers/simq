@@ -1,17 +1,22 @@
 ---
 name: simq
-description: Run iOS simulator tests (xcodebuild test, XCTest, XCUITest) through simq, the queued test harness, instead of calling xcodebuild yourself. Use whenever you need to build-and-test an iOS app on a simulator, check whether iOS tests pass, or run a subset of iOS tests — submit a job, wait, read the result.
+description: Run iOS and watchOS simulator tests (xcodebuild test, XCTest, XCUITest) through simq, the queued test harness, instead of calling xcodebuild yourself. Use whenever you need to build-and-test an iPhone, iPad or Apple Watch app on a simulator, check whether its tests pass, or run a subset of them — submit a job, wait, read the result.
 ---
 
-# Running iOS tests through simq
+# Running iOS and watchOS tests through simq
 
 simq is an always-on harness on this Mac: a broker holds a queue, workers (one per simulator `simq-1`, `simq-2`, …)
 build with warm DerivedData and run the tests. Many sessions can submit at once; they are served in order, never
 fight over a simulator, and an unchanged tree skips the build entirely.
 
+A watchOS project's tests run on a watch pool (simulators `simq-watch-N`) by themselves: simq tells from the
+project, or `platform = "watchOS"` in `.simq.toml`. If `simq status` lists no watchOS worker, the user can add one
+with `/simq-setup --pool "watch:Apple Watch Series 11 (46mm):1"`.
+
 **Do not run `xcodebuild test` / `build test` yourself, and do not boot or erase simulators for testing** when simq
 is installed — submit to simq instead. Check with `simq doctor` (or `/simq-status`); if `simq` is not found, tell the
-user it can be installed with `/simq-setup`, and fall back to their usual way only if they say so.
+user it is installed from its install guide (https://mr-wheelkers.github.io/simq/docs/install/; `/simq-setup`
+says the same), and fall back to their usual way only if they say so. Do not install it yourself.
 
 ## Submit and wait
 
@@ -48,6 +53,9 @@ simq submit --wait --only AppTests/ParserTests/testEmpty --only AppUITests/Login
 simq submit --wait --skip AppUITests/SlowTests
 ```
 
+For a big suite (many UI tests), `--shards 2` (or `shards = 2` in `.simq.toml`) splits it by test class over two
+workers and returns one merged result; it only pays off when at least two workers are free.
+
 `--only` / `--skip` take xcodebuild test identifiers: `Target`, `Target/Class`, `Target/Class/testMethod`
 (Swift Testing: `Target/Suite/test()`). They repeat and accept comma lists.
 
@@ -57,7 +65,8 @@ test run), `--test-timeout SEC` (per test), `--priority N` (higher first; leave 
 
 ## Reading results
 
-- The summary names each failed test with its message, the timings (`build skipped` when the tree was unchanged)
+- The summary names each failed test with its message and any `attachment:` files XCTest recorded for it (a
+  failing UI test gets a screenshot — look at it with the Read tool before guessing what the screen showed), the timings (`build skipped` when the tree was unchanged)
   and the `.xcresult` path. `--json` gives `result.failures[]`, `result.buildErrors[]`, `result.timings`,
   `result.artifacts` (logs, xcresult).
 - `simq log ID` prints the test log (`--build` for the build log, `--follow` to stream it while it runs).

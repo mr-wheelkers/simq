@@ -47,6 +47,13 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(cfg.scheme, "Thing")
     }
 
+    func testGeneratedProjectIsNotAutodetected() throws {
+        let root = tempDir("gen")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+        try "generate = \"xcodegen\"\nscheme = \"App\"\n".write(to: root.appendingPathComponent(".simq.toml"), atomically: true, encoding: .utf8)
+        XCTAssertNil(try ProjectConfig.load(from: root.path).project, "same config, same build key, whether or not the project was generated yet")
+    }
+
     func testUnknownTomlKeyIsAnError() throws {
         let root = tempDir("bad")
         try "scheem = \"A\"\n".write(to: root.appendingPathComponent(".simq.toml"), atomically: true, encoding: .utf8)
@@ -76,6 +83,36 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(s.failed, 1)
         XCTAssertEqual(s.total, 5)
         XCTAssertEqual(s.failures, [TestFailure(test: "T/Suite/testBad()", target: "T", message: "boom")])
+    }
+
+    func testShardPlannerBalancesByDuration() {
+        let tests = ["T/A/a()", "T/A/b()", "T/B/a()", "T/C/a()", "T/D/a()", "UI/Login/a()", "UI/Login/b()"]
+        // History: Login is slow, A medium; B, C, D unknown → test count × median per-test time.
+        let groups = ShardPlanner.plan(tests: tests, shards: 2, durations: ["UI/Login": 100, "T/A": 20])
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertTrue(groups.contains(["UI/Login"]), "the slow class gets a shard of its own: \(groups)")
+        XCTAssertEqual(Set(groups.flatMap { $0 }), ["T/A", "T/B", "T/C", "T/D", "UI/Login"])
+        XCTAssertEqual(ShardPlanner.plan(tests: tests, shards: 10, durations: [:]).count, 5, "never more shards than classes")
+        XCTAssertEqual(ShardPlanner.plan(tests: ["T/A/a()"], shards: 3, durations: [:]), [["T/A"]])
+        XCTAssertEqual(ShardPlanner.classOf("Pkg/Suite/Nested/test()"), "Pkg/Suite")
+    }
+
+    func testEnumerationAndDurationsParsing() throws {
+        let e = #"{"errors":[],"values":[{"enabledTests":[{"identifier":"T/A/a()"},{"identifier":"T/B/b()"}],"disabledTests":[]}]}"#
+        XCTAssertEqual(try TestEnumeration.parse(Data(e.utf8)), ["T/A/a()", "T/B/b()"])
+        // XCTest: suite name = class. Swift Testing: the suite shows its display name; the identifier has the type.
+        let t = #"{"testNodes":[{"nodeType":"Test Plan","children":[{"nodeType":"UI test bundle","name":"AppUITests","children":[{"nodeType":"Test Suite","name":"LoginTests","children":[{"nodeType":"Test Case","nodeIdentifier":"LoginTests/testA()","durationInSeconds":3.5},{"nodeType":"Test Case","nodeIdentifier":"LoginTests/testB()","durationInSeconds":1.5}]}]},{"nodeType":"Unit test bundle","name":"FeatureTests","children":[{"nodeType":"Test Suite","name":"Brief cards: evening preview","children":[{"nodeType":"Test Suite","name":"EveningPreviewTests","children":[{"nodeType":"Test Case","nodeIdentifier":"EveningPreviewTests/moves()","durationInSeconds":2}]}]}]}]}]}"#
+        XCTAssertEqual(try ShardPlanner.classDurations(fromTestResults: Data(t.utf8)),
+                       ["AppUITests/LoginTests": 5, "FeatureTests/EveningPreviewTests": 2])
+    }
+
+    func testAttachmentManifest() throws {
+        let json = #"[{"testIdentifier":"LoginTests/testLogin()","attachments":[{"exportedFileName":"a.png"},{"exportedFileName":"b.png"}]},{"testIdentifier":"Other/testX()","attachments":[]}]"#
+        let files = try AttachmentManifest.parse(Data(json.utf8), directory: URL(fileURLWithPath: "/art"))
+        let out = AttachmentManifest.attach(files, to: [TestFailure(test: "AppUITests/LoginTests/testLogin()", target: "AppUITests", message: "m"),
+                                                         TestFailure(test: "AppTests/Unrelated/testY()", target: "AppTests", message: "m")])
+        XCTAssertEqual(out[0].attachments, ["/art/a.png", "/art/b.png"])
+        XCTAssertNil(out[1].attachments)
     }
 
     func testBuildErrors() {

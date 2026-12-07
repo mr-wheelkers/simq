@@ -52,9 +52,13 @@ public struct BuildSpec: Codable, Sendable, Equatable {
 public struct DeviceSpec: Codable, Sendable, Equatable {
     /// Device type name, e.g. "iPhone 17"; nil = whatever the pool runs.
     public var model: String?
-    /// iOS runtime version, e.g. "26.5"; nil = whatever the pool runs.
+    /// Runtime version, e.g. "26.5"; nil = whatever the pool runs.
     public var runtime: String?
-    public init(model: String? = nil, runtime: String? = nil) { self.model = model; self.runtime = runtime }
+    /// "iOS" or "watchOS"; nil = iOS. A job only goes to a worker of its platform.
+    public var platform: String?
+    public init(model: String? = nil, runtime: String? = nil, platform: String? = nil) {
+        self.model = model; self.runtime = runtime; self.platform = platform
+    }
 }
 
 public struct JobRequest: Codable, Sendable, Equatable {
@@ -76,6 +80,11 @@ public struct JobRequest: Codable, Sendable, Equatable {
     /// repository instead of the submitter's directory: one warm DerivedData for every worktree of a repository,
     /// and edits made after submitting do not leak into the run. Needs git. nil = false.
     public var snapshot: Bool?
+    /// Split the run over up to this many workers by test class (balanced by recorded durations). nil/1 = one run.
+    public var shards: Int?
+    /// Set on the jobs a sharded job is split into: the parent's id and this shard's number (1-based).
+    public var parent: String?
+    public var shardIndex: Int?
 
     public init(source: SourceRef, build: BuildSpec, device: DeviceSpec = DeviceSpec(), kind: TestKind = .all,
                 only: [String] = [], skip: [String] = [], priority: Int = 0, timeout: Int = 1800,
@@ -122,7 +131,11 @@ public struct TestFailure: Codable, Sendable, Equatable {
     public var test: String
     public var target: String?
     public var message: String
-    public init(test: String, target: String?, message: String) { self.test = test; self.target = target; self.message = message }
+    /// Files XCTest attached to this failure (UI failure screenshots, …), exported into the job's artifacts.
+    public var attachments: [String]?
+    public init(test: String, target: String?, message: String, attachments: [String]? = nil) {
+        self.test = test; self.target = target; self.message = message; self.attachments = attachments
+    }
 }
 
 public struct Timings: Codable, Sendable, Equatable {
@@ -185,6 +198,8 @@ public struct Job: Codable, Sendable, Equatable {
     public var cancelRequested: Bool
     public var result: JobResult?
     public var events: [JobEvent]
+    /// A sharded job's shards; the parent finishes when all of them have.
+    public var children: [String]?
 }
 
 /// What a worker can run; jobs match on it.
@@ -193,11 +208,14 @@ public struct WorkerCapabilities: Codable, Sendable, Equatable {
     public var runtime: String
     public var model: String
     public var host: String
-    public init(xcodeBuild: String, runtime: String, model: String, host: String) {
-        self.xcodeBuild = xcodeBuild; self.runtime = runtime; self.model = model; self.host = host
+    /// The simulator platform, "iOS" or "watchOS"; nil (a worker from before pools) = iOS.
+    public var platform: String?
+    public init(xcodeBuild: String, runtime: String, model: String, host: String, platform: String? = nil) {
+        self.xcodeBuild = xcodeBuild; self.runtime = runtime; self.model = model; self.host = host; self.platform = platform
     }
 
     public func accepts(_ device: DeviceSpec) -> Bool {
+        if (device.platform ?? "iOS").caseInsensitiveCompare(platform ?? "iOS") != .orderedSame { return false }
         if let m = device.model, m.caseInsensitiveCompare(model) != .orderedSame { return false }
         if let r = device.runtime, r != runtime { return false }
         return true

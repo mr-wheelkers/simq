@@ -27,6 +27,19 @@ enum Daemons {
         }
         reaper.resume()
         signalSources.append(reaper)
+        if config.pruneIntervalHours > 0 {
+            let pruner = DispatchSource.makeTimerSource(queue: .global())
+            let every = Double(config.pruneIntervalHours) * 3600
+            pruner.schedule(deadline: .now() + 60, repeating: every)
+            pruner.setEventHandler {
+                let r = core.sweep(resultAge: Double(config.pruneResultDays) * 86400, derivedAge: Double(config.pruneDerivedDays) * 86400)
+                if !r.jobs.isEmpty || !r.derived.isEmpty || r.patches > 0 {
+                    Log.info("prune: \(r.jobs.count) result(s), \(r.derived.count) DerivedData dir(s), \(r.patches) patch(es)")
+                }
+            }
+            pruner.resume()
+            signalSources.append(pruner)
+        }
         dispatchMain()
     }
 
@@ -39,12 +52,12 @@ enum Daemons {
         let config = PoolConfig.load(paths)
         let sims: SimulatorProvider
         if ProcessInfo.processInfo.environment["SIMQ_FAKE_SIMULATORS"] == "1" {
-            sims = FakeSimulators()
+            sims = FakeSimulators(config: config)
         } else {
             sims = SimPool(simctl: Simctl(xcrun: config.xcrun), config: config, lockFile: paths.workers.appendingPathComponent("simulators.lock"))
         }
         let worker = try Worker(index: n, paths: paths, config: config, sims: sims, link: BrokerClient(paths: paths))
-        Log.info("worker \(worker.info.id): \(worker.info.capabilities.model) iOS \(worker.info.capabilities.runtime), Xcode \(worker.info.capabilities.xcodeBuild)")
+        Log.info("worker \(worker.info.id): \(worker.info.capabilities.model) \(worker.info.capabilities.platform ?? "iOS") \(worker.info.capabilities.runtime), Xcode \(worker.info.capabilities.xcodeBuild)")
         // On SIGTERM: stop the running xcodebuild and leave; the lease expires and the job is re-queued.
         signal(SIGTERM, SIG_IGN)
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())

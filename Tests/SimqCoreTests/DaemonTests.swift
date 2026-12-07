@@ -146,6 +146,18 @@ final class DaemonTests: XCTestCase {
         XCTAssertTrue(json.out.contains("\"workers\""))
     }
 
+    func testShardedSubmitWaitReportsTheFailingShard() throws {
+        try start("broker", ["broker"]); try waitForBroker()
+        try start("worker1", ["worker", "1"])
+        try start("worker2", ["worker", "2"])
+        set("fail-class", "FakeTests/B")
+        let r = try client(["submit", project.path, "--shards", "2", "--wait"])
+        XCTAssertEqual(r.status, 1, r.out)
+        XCTAssertTrue(r.out.contains("in 2 shards"), r.out)
+        XCTAssertTrue(r.out.contains("FakeTests/testBad()"), r.out)
+        XCTAssertEqual(lines("clashes").count, 0)
+    }
+
     func testKilledWorkerJobIsRequeuedAndFinishes() throws {
         try start("broker", ["broker"]); try waitForBroker()
         set("test-seconds", "4")
