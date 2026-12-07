@@ -59,7 +59,7 @@ any shell. Runs on macOS with Xcode.
 Needs Xcode (tested with 26.6) and at least one iOS simulator runtime. Install simq from its latest release:
 
 ```bash
-git clone --depth 1 --branch v1.0.4 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
+git clone --depth 1 --branch v1.0.5 https://github.com/mr-wheelkers/simq.git ~/Library/Caches/simq/src
 ~/Library/Caches/simq/src/scripts/install.sh
 ```
 
