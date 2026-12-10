@@ -3,15 +3,15 @@ description: Check simq, change its workers and simulator pools, or uninstall it
 argument-hint: "[doctor] | [--workers N] [--model \"iPhone 17\"] [--runtime 26.5] [--pool NAME:MODEL[:N]] | uninstall"
 ---
 
-Look after simq on this Mac. This command never downloads or builds simq: installing and updating it are the user's
+Look after simq on this Mac. This command never installs or builds simq: installing and updating it are the user's
 own steps, from the install guide.
 
 1. Check whether simq is installed: `simq version`.
-   - Not found: tell the user that simq itself is installed from its source, once, and point them to the install
-     guide, https://mr-wheelkers.github.io/simq/docs/install/ (it needs Xcode with an iOS simulator runtime, and
+   - Not found: tell the user that simq itself is installed from its source, once, and point them to
+     simq's install guide, in its documentation (this plugin's listing links to it) (it needs Xcode with an iOS simulator runtime, and
      takes a few minutes). Do not run the install yourself. Stop here; once they have installed it, run this
      command again.
-   - Found: compare its version with this plugin's version (`.claude-plugin/plugin.json` in the plugin's folder).
+   - Found: compare its version with this plugin's version, 1.0.7.
      If simq is older, say so and point to the "Updating" section of the install guide; carry on with what was
      asked.
 2. Then, by argument:

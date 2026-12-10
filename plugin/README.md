@@ -30,5 +30,5 @@ simq runs entirely on your Mac and collects nothing; the plugin sends nothing an
 
 ## License
 
-simq was created by Sviatoslav Kolesnyk and is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). Copies
+simq was created by Sviatoslav Kolesnyk and is licensed under the Apache License 2.0. Copies
 and derived works must keep the notice in [NOTICE.md](NOTICE.md) and mark what they changed.

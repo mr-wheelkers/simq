@@ -51,7 +51,7 @@ public struct BrokerResponse: Codable, Sendable {
     public static func failure(_ message: String) -> BrokerResponse { BrokerResponse(ok: false, error: message) }
 }
 
-public let simqVersion = "1.0.6"
+public let simqVersion = "1.0.7"
 
 extension BrokerCore {
     public func handle(_ req: BrokerRequest) -> BrokerResponse {
